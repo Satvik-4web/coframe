@@ -34,9 +34,11 @@ import {
   sendChatMessage,
   markConversationRead,
   fetchChatWorkflowStage,
+  getActiveProjectId,
 } from '../../lib/api';
 import { ChatMessageMarkdown } from './ChatMessageMarkdown';
 import { WorkflowStageBanner } from './WorkflowStageBanner';
+import { getDisplayUserName, getDisplayUserRoleLabel } from '../../lib/permissions';
 
 interface WorkspaceChatViewProps {
   projectId?: string;
@@ -47,7 +49,7 @@ interface WorkspaceChatViewProps {
 }
 
 export const WorkspaceChatView: React.FC<WorkspaceChatViewProps> = ({
-  projectId = 'demo-ledgerflow',
+  projectId = getActiveProjectId(),
   identity,
   onNavigateTab,
   proposals = [],
@@ -180,8 +182,8 @@ export const WorkspaceChatView: React.FC<WorkspaceChatViewProps> = ({
       conversation_id: activeConversationId,
       sender_id: sender,
       sender_key: sender,
-      sender_name: sender === 'alex' ? 'Alex' : 'Maya',
-      sender_role: sender === 'alex' ? 'Founder / Decision Owner' : 'Product Designer',
+      sender_name: getDisplayUserName(sender),
+      sender_role: getDisplayUserRoleLabel(sender),
       sender_type: 'human',
       recipient_id: targetRecipient,
       recipient_type: targetRecipient === 'team' ? 'team' : 'agent',
@@ -675,7 +677,7 @@ export const WorkspaceChatView: React.FC<WorkspaceChatViewProps> = ({
             </div>
 
             <div className="text-[11px] text-[#94A3B8] hidden sm:block">
-              Posting as <strong className="text-[#172033]">{identity === 'alex' ? 'Alex' : 'Maya'}</strong>
+              Posting as <strong className="text-[#172033]">{getDisplayUserName(identity)}</strong>
             </div>
           </div>
 

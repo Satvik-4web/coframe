@@ -15,7 +15,9 @@ import {
   Plus,
 } from 'lucide-react';
 import { Delegation, HumanIdentity } from '../../types';
-import { triggerDemoDelegation, createDelegation } from '../../lib/api';
+import { triggerDemoDelegation, createDelegation ,
+  getActiveProjectId,
+} from '../../lib/api';
 
 interface DelegationTimelineProps {
   delegations: Delegation[];
@@ -42,7 +44,7 @@ export const DelegationTimeline: React.FC<DelegationTimelineProps> = ({
   const handleTriggerDemoDelegation = async () => {
     setTriggering(true);
     try {
-      await triggerDemoDelegation('demo-ledgerflow');
+      await triggerDemoDelegation(getActiveProjectId());
       onRefresh();
     } catch (err: any) {
       alert(err.message || 'Failed to trigger agent delegation');
@@ -61,7 +63,7 @@ export const DelegationTimeline: React.FC<DelegationTimelineProps> = ({
         .map((s) => s.trim())
         .filter(Boolean);
 
-      await createDelegation('demo-ledgerflow', {
+      await createDelegation(getActiveProjectId(), {
         source_agent: sourceAgent,
         target_agent: targetAgent,
         task,

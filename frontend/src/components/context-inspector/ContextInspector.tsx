@@ -13,6 +13,7 @@ import {
   resumeAgentExecution,
   getAgentRecoveryHistory,
   getInterruptedTask,
+  getActiveProjectId,
 } from '../../lib/api';
 import { MCPToolExplorer } from '../mcp/MCPToolExplorer';
 import {
@@ -81,9 +82,9 @@ export const ContextInspector: React.FC<ContextInspectorProps> = ({ identity, on
     setErrorMsg(null);
     try {
       const [fetchedRuns, taskStatus, history] = await Promise.all([
-        getAgentRuns('demo-ledgerflow', agent),
-        getInterruptedTask('demo-ledgerflow', agent),
-        getAgentRecoveryHistory('demo-ledgerflow', agent),
+        getAgentRuns(getActiveProjectId(), agent),
+        getInterruptedTask(getActiveProjectId(), agent),
+        getAgentRecoveryHistory(getActiveProjectId(), agent),
       ]);
       setRuns(fetchedRuns);
       setInterruptedTask(taskStatus);
@@ -110,7 +111,7 @@ export const ContextInspector: React.FC<ContextInspectorProps> = ({ identity, on
     setLoading(true);
     setErrorMsg(null);
     try {
-      const data = await getAgentContextPack('demo-ledgerflow', agent, runId);
+      const data = await getAgentContextPack(getActiveProjectId(), agent, runId);
       setPackData(data);
       setRunMetadata(data);
     } catch (err: any) {
@@ -138,8 +139,8 @@ export const ContextInspector: React.FC<ContextInspectorProps> = ({ identity, on
     try {
       await loadRunPack(selectedAgent, selectedRunId);
       const [taskStatus, history] = await Promise.all([
-        getInterruptedTask('demo-ledgerflow', selectedAgent),
-        getAgentRecoveryHistory('demo-ledgerflow', selectedAgent),
+        getInterruptedTask(getActiveProjectId(), selectedAgent),
+        getAgentRecoveryHistory(getActiveProjectId(), selectedAgent),
       ]);
       setInterruptedTask(taskStatus);
       setRecoveryHistory(history);
@@ -156,11 +157,11 @@ export const ContextInspector: React.FC<ContextInspectorProps> = ({ identity, on
     setOperating('rebuild');
     setErrorMsg(null);
     try {
-      const result = await rebuildAgentContext('demo-ledgerflow', selectedAgent, selectedRunId || undefined);
+      const result = await rebuildAgentContext(getActiveProjectId(), selectedAgent, selectedRunId || undefined);
       setReconstructedData(result);
       setMainView('reconstructed');
       // Refresh recovery history
-      const history = await getAgentRecoveryHistory('demo-ledgerflow', selectedAgent);
+      const history = await getAgentRecoveryHistory(getActiveProjectId(), selectedAgent);
       setRecoveryHistory(history);
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to rebuild context pack');
@@ -174,16 +175,16 @@ export const ContextInspector: React.FC<ContextInspectorProps> = ({ identity, on
     setOperating('resume');
     setErrorMsg(null);
     try {
-      const result = await resumeAgentExecution('demo-ledgerflow', selectedAgent, selectedRunId || undefined);
+      const result = await resumeAgentExecution(getActiveProjectId(), selectedAgent, selectedRunId || undefined);
       setRecoveryResult(result);
       setReconstructedData(result);
       setMainView('result');
 
       // Refresh runs list and interrupted task status
       const [fetchedRuns, taskStatus, history] = await Promise.all([
-        getAgentRuns('demo-ledgerflow', selectedAgent),
-        getInterruptedTask('demo-ledgerflow', selectedAgent),
-        getAgentRecoveryHistory('demo-ledgerflow', selectedAgent),
+        getAgentRuns(getActiveProjectId(), selectedAgent),
+        getInterruptedTask(getActiveProjectId(), selectedAgent),
+        getAgentRecoveryHistory(getActiveProjectId(), selectedAgent),
       ]);
       setRuns(fetchedRuns);
       setInterruptedTask(taskStatus);

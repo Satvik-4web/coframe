@@ -26,7 +26,7 @@ from backend.app.agents.fallback import (
     FALLBACK_RECONCILED_PROPOSAL_A,
     FALLBACK_REDIRECTED_NOVA_PROPOSAL,
 )
-from backend.app.db.models import ProposalModel, AgentRunModel, RequirementModel, utcnow_str
+from backend.app.db.models import ProposalModel, AgentRunModel, RequirementModel, ProjectModel, utcnow_str
 from backend.app.events.logger import log_event
 
 logger = logging.getLogger(__name__)
@@ -215,7 +215,10 @@ def _record_nova_review(
 
     elif result.review_status == NovaReviewStatus.UNCERTAIN:
         proposal.requires_decision = True
-        if not proposal.assigned_decider_id:
+        proj_obj = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+        if not proposal.assigned_decider_id and (
+            project_id == "demo-ledgerflow" or not proj_obj or not getattr(proj_obj, "team_id", None)
+        ):
             proposal.assigned_decider_id = "alex"
         if not proposal.stale_reason and result.impact_explanation:
             proposal.stale_reason = f"NOVA review uncertain: {result.impact_explanation}"

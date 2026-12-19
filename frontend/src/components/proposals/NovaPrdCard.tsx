@@ -15,6 +15,7 @@ import {
   Code2,
 } from 'lucide-react';
 import { Proposal, HumanIdentity } from '../../types';
+import { canPerformStrategicApproval } from '../../lib/permissions';
 
 interface NovaPrdCardProps {
   proposal: Proposal;
@@ -43,7 +44,7 @@ export const NovaPrdCard: React.FC<NovaPrdCardProps> = ({
   const frCount = prd?.functional_requirements?.length || proposal.affected_requirements?.length || 2;
   const acCount = prd?.acceptance_criteria?.length || 3;
   const isConfirmed = proposal.status === 'approved' || prd?.status === 'confirmed';
-  const isAlex = identity === 'alex';
+  const isAlex = canPerformStrategicApproval(identity);
 
   const timeStr = proposal.created_at
     ? new Date(proposal.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })

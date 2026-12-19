@@ -1,5 +1,10 @@
 import os
 import logging
+import asyncio
+import json
+import time
+from typing import Optional
+from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 
 # Load environment variables from .env
@@ -9,21 +14,24 @@ load_dotenv()
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Depends
+from sqlalchemy.orm import Session
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-from contextlib import asynccontextmanager
 
+from backend.app.core.config import (
+    get_allowed_cors_origins,
+    get_coframe_mode,
+    is_demo_mode_enabled,
+    validate_production_readiness,
+)
+from backend.app.api.auth import verify_websocket_access
 from backend.app.api.router import api_router, base_router
 from backend.app.websocket.manager import ws_manager
-from backend.app.db.database import SessionLocal
+from backend.app.db.database import SessionLocal, get_db
 from backend.app.db.seed import init_db, reset_demo_database, DEMO_PROJECT_ID
-import asyncio
-import json
-import time
-from typing import Optional
-from backend.app.db.models import ProjectModel, ProjectMemberModel
+from backend.app.db.models import ProjectModel
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("coframe")
@@ -43,19 +51,25 @@ async def reap_stale_sessions_loop(interval_seconds: float = 15.0, timeout_secon
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize DB tables and seed baseline demo project if not present
-    logger.info("Initializing database...")
+    logger.info("Initializing COFRAME database...")
     init_db()
-    db = SessionLocal()
-    try:
-        project = db.query(ProjectModel).filter(ProjectModel.id == DEMO_PROJECT_ID).first()
-        if not project:
-            logger.info("Demo project not found; seeding baseline...")
-            reset_demo_database(db, DEMO_PROJECT_ID)
-    finally:
-        db.close()
 
-    # Schedule stale-session heartbeat cleanup in the FastAPI application lifecycle
+    mode = get_coframe_mode()
+    readiness = validate_production_readiness()
+    if mode == "production" and not readiness["ready"]:
+        logger.warning(f"Production readiness warning — missing config: {readiness['missing']}")
+
+    # Only seed local demo workspace when explicitly operating in local demo mode
+    if is_demo_mode_enabled():
+        db = SessionLocal()
+        try:
+            project = db.query(ProjectModel).filter(ProjectModel.id == DEMO_PROJECT_ID).first()
+            if not project:
+                logger.info("Demo project not found; seeding baseline...")
+                reset_demo_database(db, DEMO_PROJECT_ID)
+        finally:
+            db.close()
+
     reaper_task = asyncio.create_task(reap_stale_sessions_loop(interval_seconds=15.0, timeout_seconds=45.0))
     yield
     reaper_task.cancel()
@@ -68,21 +82,23 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="COFRAME API",
-    description="Multiplayer workspace where two humans and two AI agents collaborate on LedgerFlow",
-    version="1.0.0",
+    description="AI-native multiplayer product collaboration platform",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
-# CORS setup
+# Strict CORS origins (never '*' with allow_credentials=True)
+cors_origins = get_allowed_cors_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=cors_origins,
+    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Include API routes (both prefixed and base for serverless flexibility)
+# Include API routes (both /api prefixed and base for serverless flexibility)
 app.include_router(api_router)
 app.include_router(base_router)
 
@@ -90,67 +106,82 @@ app.include_router(base_router)
 @app.get("/health")
 @app.get("/api/health")
 async def health_check():
+    readiness = validate_production_readiness()
     return {
         "status": "online",
         "service": "COFRAME Collaborative Engine",
-        "version": "1.0.0",
-        "demo_project": DEMO_PROJECT_ID,
+        "version": "2.0.0",
+        "mode": readiness["mode"],
+        "demo_enabled": readiness["demo_enabled"],
+        "auth_configured": readiness["auth_configured"],
+        "persistent_db": readiness["persistent_db"],
+        "ai_configured": readiness["ai_configured"],
+        "ready": readiness["ready"],
+        "demo_project": DEMO_PROJECT_ID if readiness["demo_enabled"] else None,
     }
 
 
 @app.get("/api/setup-status")
 async def setup_status():
     from backend.app.db.database import DATABASE_URL, is_serverless
-    durable = not (is_serverless and DATABASE_URL.startswith("sqlite"))
-    ai_configured = bool(os.getenv("LLM_API_KEY") or os.getenv("GOOGLE_API_KEY"))
-    return {"checks": [
-        {"id": "storage", "title": "Saved workspace", "ready": durable,
-         "detail": "Persistent storage configured; connectivity must be verified." if durable else "Temporary serverless storage. Configure DATABASE_URL with PostgreSQL before storing real work."},
-        {"id": "ai", "title": "AI provider", "ready": ai_configured,
-         "detail": "Provider credentials configured; successful generation still needs verification." if ai_configured else "Add an AI provider key on the server to enable live responses."},
-        {"id": "github", "title": "Repository publishing", "ready": bool(os.getenv("GITHUB_TOKEN")),
-         "detail": "Repository credential configured; permissions need verification." if os.getenv("GITHUB_TOKEN") else "Configure a GitHub token on the server to publish reviewed contributions."},
-        {"id": "accounts", "title": "Member accounts", "ready": False,
-         "detail": "This workspace currently uses selectable demo roles, not authenticated member accounts."},
-    ]}
+    readiness = validate_production_readiness()
+    durable = readiness["persistent_db"] or (not is_serverless and not DATABASE_URL.startswith("sqlite"))
+    return {
+        "mode": readiness["mode"],
+        "checks": [
+            {
+                "id": "storage",
+                "title": "Persistent PostgreSQL database",
+                "ready": readiness["persistent_db"],
+                "detail": "PostgreSQL configured." if readiness["persistent_db"] else "Using SQLite storage. Configure DATABASE_URL with Supabase PostgreSQL for durable production.",
+            },
+            {
+                "id": "auth",
+                "title": "User authentication (Supabase Auth)",
+                "ready": readiness["auth_configured"],
+                "detail": "Supabase authentication active." if readiness["auth_configured"] else "Configure SUPABASE_URL, SUPABASE_ANON_KEY, and SUPABASE_JWT_SECRET.",
+            },
+            {
+                "id": "ai",
+                "title": "AI provider",
+                "ready": readiness["ai_configured"],
+                "detail": "Provider credentials configured." if readiness["ai_configured"] else "Add an AI provider key on the server to enable live agent responses.",
+            },
+            {
+                "id": "github",
+                "title": "Repository publishing",
+                "ready": bool(os.getenv("GITHUB_TOKEN")),
+                "detail": "GitHub token configured." if os.getenv("GITHUB_TOKEN") else "Optional: configure GITHUB_TOKEN to publish reviewed PRs.",
+            },
+        ],
+    }
 
 
-@app.websocket("/ws/{project_id}/{identity_key}")
-async def websocket_endpoint(
+async def _handle_websocket(
     websocket: WebSocket,
     project_id: str,
     identity_key: str,
     session_id: Optional[str] = None,
+    db: Optional[Session] = None,
 ):
-    # Server-side validation: project exists & participant belongs to project
-    db = SessionLocal()
+    owns_db = db is None
+    session_db = SessionLocal() if owns_db else db
     try:
-        project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
-        if not project and project_id != DEMO_PROJECT_ID:
-            await websocket.close(code=4004, reason="Project not found")
+        auth_ctx = verify_websocket_access(websocket, project_id, identity_key, session_db)
+        if not auth_ctx:
+            await websocket.close(code=4003, reason="Unauthorized project or team access")
             return
-
-        valid_identities = {"alex", "maya"}
-        if identity_key not in valid_identities:
-            member = (
-                db.query(ProjectMemberModel)
-                .filter(
-                    ProjectMemberModel.project_id == project_id,
-                    ProjectMemberModel.identity_key == identity_key,
-                )
-                .first()
-            )
-            if not member:
-                await websocket.close(code=4003, reason="Unauthorized participant identity")
-                return
     finally:
-        db.close()
+        if owns_db:
+            session_db.close()
 
     actual_session_id = await ws_manager.connect(
         websocket=websocket,
         project_id=project_id,
-        identity_key=identity_key,
+        identity_key=auth_ctx.identity_key,
         session_id=session_id,
+        role=auth_ctx.role,
+        display_name=auth_ctx.display_name,
     )
 
     try:
@@ -169,7 +200,7 @@ async def websocket_endpoint(
                     elif msg_type == "SET_STATUS":
                         await ws_manager.update_participant_status(
                             project_id=project_id,
-                            identity_key=identity_key,
+                            identity_key=auth_ctx.identity_key,
                             status=msg.get("status", "online"),
                             section_key=msg.get("section_key"),
                             session_id=actual_session_id,
@@ -177,7 +208,7 @@ async def websocket_endpoint(
                     elif msg_type == "SECTION_FOCUS":
                         await ws_manager.update_participant_status(
                             project_id=project_id,
-                            identity_key=identity_key,
+                            identity_key=auth_ctx.identity_key,
                             status="viewing",
                             section_key=msg.get("section_key"),
                             session_id=actual_session_id,
@@ -185,7 +216,7 @@ async def websocket_endpoint(
                     elif msg_type == "SECTION_EDIT_START":
                         await ws_manager.update_participant_status(
                             project_id=project_id,
-                            identity_key=identity_key,
+                            identity_key=auth_ctx.identity_key,
                             status="editing",
                             section_key=msg.get("section_key"),
                             session_id=actual_session_id,
@@ -193,7 +224,7 @@ async def websocket_endpoint(
                     elif msg_type == "SECTION_EDIT_END":
                         await ws_manager.update_participant_status(
                             project_id=project_id,
-                            identity_key=identity_key,
+                            identity_key=auth_ctx.identity_key,
                             status="online",
                             section_key=None,
                             session_id=actual_session_id,
@@ -207,6 +238,27 @@ async def websocket_endpoint(
         logger.warning(f"WebSocket error: {e}")
         ws_manager.disconnect(websocket)
         await ws_manager.broadcast_presence(project_id)
+
+
+@app.websocket("/ws/{project_id}/{identity_key}")
+async def websocket_endpoint(
+    websocket: WebSocket,
+    project_id: str,
+    identity_key: str,
+    session_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    await _handle_websocket(websocket, project_id, identity_key, session_id, db=db)
+
+
+@app.websocket("/ws/{project_id}")
+async def websocket_project_endpoint(
+    websocket: WebSocket,
+    project_id: str,
+    session_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    await _handle_websocket(websocket, project_id, "member", session_id, db=db)
 
 
 # Serve built frontend if exists

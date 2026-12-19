@@ -15,6 +15,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { PRD, HumanIdentity, PRDFunctionalRequirement } from '../../types';
+import { canPerformStrategicApproval } from '../../lib/permissions';
 import { confirmPRD, updatePRD } from '../../lib/api';
 
 interface PRDReviewModalProps {
@@ -56,7 +57,7 @@ const PRDReviewContent: React.FC<Omit<PRDReviewModalProps, 'isOpen' | 'prd'> & {
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  const isAlex = identity === 'alex';
+  const isAlex = canPerformStrategicApproval(identity);
 
   const handleAddRequirement = () => {
     if (!newReqTitle.trim()) return;

@@ -1,6 +1,8 @@
 import logging
 from typing import Dict, Any, Optional, List
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
+from backend.app.api.auth import require_authenticated_user
+from backend.app.core.config import is_demo_mode_enabled
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -75,7 +77,7 @@ async def get_prune_status():
 
 
 @router.post("/demo-receipt")
-async def execute_workshop_demo():
+async def execute_workshop_demo(request: Request):
     """
     Executes the exact BIOS V2 Workshop Slide 4 demo:
     01 Send prompt: 'Explain retrieval-augmented generation in three short sentences.'
@@ -85,6 +87,8 @@ async def execute_workshop_demo():
     05 Inspect signed receipts in dashboard.
     06 Check dashboard: cost and savings per request.
     """
+    if not is_demo_mode_enabled():
+        require_authenticated_user(request)
     try:
         demo_trace = await run_prune_workshop_demo()
         return demo_trace
@@ -94,8 +98,10 @@ async def execute_workshop_demo():
 
 
 @router.get("/receipts")
-async def list_recent_receipts(limit: int = 25):
+async def list_recent_receipts(request: Request, limit: int = 25):
     """Lists recent cryptographic Ed25519-signed receipts."""
+    if not is_demo_mode_enabled():
+        require_authenticated_user(request)
     return prune_stats.get_recent_receipts(limit=limit)
 
 

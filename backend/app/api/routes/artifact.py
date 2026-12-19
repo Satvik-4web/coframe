@@ -7,7 +7,7 @@ from backend.app.db.models import ProjectModel, ArtifactSectionModel
 from backend.app.schemas.artifact import ManualSectionEditRequest
 from backend.app.proposals.apply import apply_manual_section_edit
 from backend.app.websocket.manager import ws_manager
-from backend.app.api.auth import get_current_identity, verify_governance_authorization
+from backend.app.api.auth import get_current_identity, require_project_access, verify_governance_authorization
 
 router = APIRouter(tags=["artifact"])
 
@@ -18,7 +18,8 @@ class SectionActivityRequest(BaseModel):
 
 
 @router.get("/projects/{project_id}/artifact")
-async def get_artifact(project_id: str, db: Session = Depends(get_db)):
+async def get_artifact(project_id: str, request: Request, db: Session = Depends(get_db)):
+    require_project_access(request, project_id, db, permission="view")
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -67,13 +68,20 @@ async def edit_artifact_section(
     Uses compare-and-swap check with expected_version.
     Increments section version, global artifact version, and triggers conflict detection.
     """
+    ctx = require_project_access(
+        request, project_id, db, permission="artifact:edit", fallback_demo_identity=body.editor_id
+    )
     caller = get_current_identity(request, db)
-    verified_editor = verify_governance_authorization(
-        caller=caller,
-        claimed_identity=body.editor_id,
-        action_type="artifact_edit",
-        db=db,
-        project_id=project_id,
+    verified_editor = (
+        ctx.user_id
+        if (ctx.authenticated and not ctx.is_demo)
+        else verify_governance_authorization(
+            caller=caller,
+            claimed_identity=body.editor_id,
+            action_type="artifact_edit",
+            db=db,
+            project_id=project_id,
+        )
     )
 
     try:
@@ -138,14 +146,10 @@ async def report_section_activity(
     db: Session = Depends(get_db),
 ):
     """Reports a participant viewing, editing, or idling on a specific artifact section."""
-    caller = get_current_identity(request, db)
-    verified_id = verify_governance_authorization(
-        caller=caller,
-        claimed_identity=body.participant_id,
-        action_type="activity_report",
-        db=db,
-        project_id=project_id,
+    ctx = require_project_access(
+        request, project_id, db, permission="view", fallback_demo_identity=body.participant_id
     )
+    verified_id = ctx.identity_key
 
     status_map = {
         "viewing": "viewing",

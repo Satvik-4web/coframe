@@ -147,11 +147,14 @@ def build_context_pack(
         for s in relevant_sections
     }
 
-    # 6. Approved decisions
+    # 6. Approved and confirmed decisions
     decisions = (
         db.query(DecisionModel)
         .join(ProposalModel, DecisionModel.proposal_id == ProposalModel.id)
-        .filter(ProposalModel.project_id == project_id, DecisionModel.decision == "approved")
+        .filter(
+            ProposalModel.project_id == project_id,
+            DecisionModel.decision.in_(["approved", "confirmed"]),
+        )
         .order_by(DecisionModel.created_at.desc())
         .limit(10)
         .all()
@@ -166,6 +169,29 @@ def build_context_pack(
             "created_at": d.created_at,
         }
         for d in decisions
+    ]
+
+    # Rejected decisions for negative constraints (agents must not re-propose rejected directions)
+    rejected_rows = (
+        db.query(DecisionModel)
+        .join(ProposalModel, DecisionModel.proposal_id == ProposalModel.id)
+        .filter(
+            ProposalModel.project_id == project_id,
+            DecisionModel.decision == "rejected",
+        )
+        .order_by(DecisionModel.created_at.desc())
+        .limit(8)
+        .all()
+    )
+    rejected_decisions = [
+        {
+            "id": d.id,
+            "proposal_id": d.proposal_id,
+            "decided_by": d.decided_by,
+            "reason": d.note,
+            "created_at": d.created_at,
+        }
+        for d in rejected_rows
     ]
 
     # 7. Context Recovery & Relevant Events
@@ -292,15 +318,27 @@ def build_context_pack(
     )
 
     # 10. Authoritative vs Advisory Context Partitioning
+    from backend.app.db.models import ProjectContextModel
+    pctx = db.query(ProjectContextModel).filter(ProjectContextModel.project_id == project_id).first()
+
     authoritative_context = {
+        "project_overview": {
+            "name": project.name,
+            "description": project.description,
+            "problem_statement": getattr(project, "problem_statement", None),
+            "target_users": getattr(project, "target_users", None),
+            "product_goals": getattr(project, "product_goals", None),
+        },
         "requirements": [r.model_dump() for r in requirements if getattr(r, "status", "approved") == "approved"],
         "artifact_sections": artifact_summary,
         "approved_decisions": approved_decisions,
+        "rejected_decisions": rejected_decisions or (pctx.rejected_decisions if pctx else []),
     }
 
     advisory_context = {
         "draft_requirements": [r.model_dump() for r in requirements if getattr(r, "status", "approved") != "approved"],
         "open_proposals": open_proposals,
+        "conversation_summary": pctx.conversation_summary if pctx else None,
     }
 
     context_pack = ContextPack(

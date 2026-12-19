@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { HumanIdentity } from '../../types';
-import { createHumanProposal } from '../../lib/api';
+import { createHumanProposal ,
+  getActiveProjectId,
+} from '../../lib/api';
 import { X, User, PlusCircle, AlertCircle, CheckCircle2 } from 'lucide-react';
 
 interface CreateHumanProposalModalProps {
@@ -36,7 +38,7 @@ export const CreateHumanProposalModal: React.FC<CreateHumanProposalModalProps> =
     setSubmitting(true);
     setError(null);
     try {
-      await createHumanProposal('demo-ledgerflow', {
+      await createHumanProposal(getActiveProjectId(), {
         author: currentAuthor,
         summary: summary.trim(),
         reasoning: reasoning.trim(),

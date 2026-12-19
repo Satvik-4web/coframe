@@ -81,12 +81,14 @@ def apply_proposal_atomically(
     and event records commit TOGETHER in a single atomic transaction.
     If any check or version comparison fails, all writes are completely rolled back.
     """
-    # 0. Role validation
-    if decided_by.lower() not in ("alex", "maya"):
-        raise ApplyValidationError(
-            f"Invalid decider identity '{decided_by}'. Must be 'alex' or 'maya'.",
-            is_forbidden=True,
-        )
+    # 0. Role validation (allows 'alex', 'maya' in demo mode, or real authenticated project/team member user_id)
+    if project_id == "demo-ledgerflow" and decided_by.lower() not in ("alex", "maya"):
+        from backend.app.db.models import UserProfileModel
+        if not db.query(UserProfileModel).filter(UserProfileModel.id == decided_by).first():
+            raise ApplyValidationError(
+                f"Invalid decider identity '{decided_by}'. Must be 'alex' or 'maya'.",
+                is_forbidden=True,
+            )
 
     # 1. Fetch proposal
     proposal = (
@@ -128,8 +130,24 @@ def apply_proposal_atomically(
             )
 
     # 2. Check Decision Permission (Priority 3 & Section 8)
+    project_check = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if proposal.requires_decision:
-        if proposal.assigned_decider_id and decided_by.lower() != proposal.assigned_decider_id.lower():
+        if project_check and project_check.team_id:
+            from backend.app.db.models import TeamMembershipModel
+            tm = (
+                db.query(TeamMembershipModel)
+                .filter(
+                    TeamMembershipModel.team_id == project_check.team_id,
+                    TeamMembershipModel.user_id == decided_by,
+                )
+                .first()
+            )
+            if not tm or tm.role not in ("owner", "admin"):
+                raise ApplyValidationError(
+                    "Permission denied: High-impact proposals require a Team Owner or Admin to approve.",
+                    is_forbidden=True,
+                )
+        elif proposal.assigned_decider_id and decided_by.lower() != proposal.assigned_decider_id.lower():
             raise ApplyValidationError(
                 f"Permission denied: This high-impact proposal requires decision by {proposal.assigned_decider_id.upper()}. '{decided_by.capitalize()}' is not authorized to approve it.",
                 is_forbidden=True,
@@ -337,6 +355,8 @@ def apply_proposal_atomically(
             )
             .values(
                 status="approved",
+                decided_by_user_id=decided_by,
+                decided_at=utcnow_str(),
                 updated_at=utcnow_str(),
             )
         )
@@ -350,10 +370,69 @@ def apply_proposal_atomically(
             proposal_id=proposal.id,
             decision="approved",
             decided_by=decided_by,
-            note=f"Approved by {decided_by.capitalize()}",
+            decided_by_user_id=decided_by,
+            note=f"Approved by {decided_by}",
             created_at=utcnow_str(),
         )
         db.add(decision)
+
+        # 9b. Sync ProjectContextModel confirmed_decisions & ArtifactModel snapshot if present
+        from backend.app.db.models import ProjectContextModel, ArtifactModel, ArtifactVersionModel
+        pctx = db.query(ProjectContextModel).filter(ProjectContextModel.project_id == project_id).first()
+        if pctx:
+            decs = list(pctx.confirmed_decisions or [])
+            decs.append({
+                "proposal_id": proposal.id,
+                "summary": proposal.summary,
+                "decided_by": decided_by,
+                "artifact_version": expected_art_ver + 1,
+                "decided_at": utcnow_str(),
+            })
+            pctx.confirmed_decisions = decs[-30:]
+            pctx.updated_at = utcnow_str()
+
+        for sec_key, updated_data in new_section_data.items():
+            art = (
+                db.query(ArtifactModel)
+                .filter(ArtifactModel.project_id == project_id, ArtifactModel.slug == sec_key)
+                .first()
+            )
+            if not art:
+                art = ArtifactModel(
+                    id=f"art_{uuid.uuid4().hex[:10]}",
+                    project_id=project_id,
+                    artifact_type="ui_prototype" if sec_key != "product_brief" else "prd",
+                    title=f"{project.name} — {sec_key.replace('_', ' ').title()}",
+                    slug=sec_key,
+                    format="json",
+                    content=json.dumps(updated_data, indent=2),
+                    structured_data=updated_data,
+                    current_version=1,
+                    status="active",
+                    created_by=proposal.created_by or proposal.agent_id or "pixel",
+                    updated_by=decided_by,
+                )
+                db.add(art)
+                db.flush()
+            else:
+                art.current_version += 1
+                art.content = json.dumps(updated_data, indent=2)
+                art.structured_data = updated_data
+                art.updated_by = decided_by
+                art.updated_at = utcnow_str()
+            db.add(
+                ArtifactVersionModel(
+                    artifact_id=art.id,
+                    project_id=project_id,
+                    version=art.current_version,
+                    content=art.content,
+                    structured_data=updated_data,
+                    change_summary=f"Applied proposal '{proposal.summary}'",
+                    source_proposal_id=proposal.id,
+                    created_by=decided_by,
+                    created_at=utcnow_str(),
+                )
+            )
 
         # 10. Add event with auto_commit=False (commits together!)
         new_artifact_version = expected_art_ver + 1
@@ -427,8 +506,10 @@ def apply_manual_section_edit(
     Atomic compare-and-swap manual section edit by a human (e.g., Maya).
     Section update, project artifact version, and event commit together atomically.
     """
-    if editor_id.lower() not in ("alex", "maya"):
-        raise ValueError(f"Invalid editor identity '{editor_id}'. Must be 'alex' or 'maya'.")
+    if project_id == "demo-ledgerflow" and editor_id.lower() not in ("alex", "maya"):
+        from backend.app.db.models import UserProfileModel
+        if not db.query(UserProfileModel).filter(UserProfileModel.id == editor_id).first():
+            raise ValueError(f"Invalid editor identity '{editor_id}'. Must be 'alex' or 'maya'.")
 
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).with_for_update(nowait=False).first()
     if not project:

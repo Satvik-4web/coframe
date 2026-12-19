@@ -8,11 +8,23 @@ export interface NovaReview {
   reviewed_requirement_versions: Record<string, number>;
 }
 
-export type HumanIdentity = 'alex' | 'maya' | null;
+export type HumanIdentity = string | null;
 
 export interface ProjectInfo {
   id: string;
+  team_id?: string | null;
   name: string;
+  slug?: string | null;
+  description?: string;
+  problem_statement?: string;
+  target_users?: string;
+  product_goals?: string[];
+  project_type?: string;
+  template_key?: string;
+  selected_agents?: string[];
+  approval_threshold_usd?: number;
+  status?: string;
+  caller_role?: string;
   context_version: number;
   artifact_version: number;
   created_at: string;
@@ -20,7 +32,7 @@ export interface ProjectInfo {
 }
 
 export interface ProjectMember {
-  identity_key: 'alex' | 'maya';
+  identity_key: string;
   display_name: string;
   role: string;
 }
@@ -80,6 +92,11 @@ export interface Proposal {
   base_section_versions: Record<string, number>;
   requires_decision: boolean;
   assigned_decider_id?: string | null;
+  decided_by_user_id?: string | null;
+  decided_at?: string | null;
+  title?: string;
+  rationale?: string;
+  affected_artifacts?: string[];
   status: 'pending_review' | 'stale' | 'conflict' | 'approved' | 'rejected' | 'superseded';
   stale_reason?: string | null;
   conflict_reason?: string | null;
@@ -781,3 +798,139 @@ export interface ContextRetrievalMetrics {
   total_candidates_evaluated: number;
   items_retrieved: number;
 }
+
+// =============================================================================
+// Production SaaS Multi-Tenant Types
+// =============================================================================
+
+export type TeamRole = 'owner' | 'admin' | 'member' | 'viewer';
+
+export interface RuntimeConfig {
+  mode: 'demo' | 'production';
+  demo_enabled: boolean;
+  supabase_configured: boolean;
+  supabase_url: string;
+  supabase_anon_key: string;
+  ai_provider: string;
+  ai_configured: boolean;
+  version?: string;
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  full_name: string;
+  display_name: string;
+  avatar_url?: string | null;
+  job_title?: string;
+  preferences?: Record<string, any>;
+  email_verified?: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface TeamSummary {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  role: TeamRole;
+  member_count?: number;
+  project_count?: number;
+  joined_at?: string;
+  created_at?: string;
+}
+
+export interface TeamMemberInfo {
+  id: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  display_name: string;
+  avatar_url?: string | null;
+  job_title?: string;
+  role: TeamRole;
+  joined_at: string;
+}
+
+export interface TeamInvitation {
+  id: string;
+  team_id: string;
+  team_name?: string;
+  email?: string;
+  role: TeamRole;
+  status?: string;
+  token: string;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface TeamDetailResponse {
+  team: TeamSummary;
+  members: TeamMemberInfo[];
+  invitations: TeamInvitation[];
+  projects: ProjectInfo[];
+}
+
+export interface UserNotification {
+  id: string;
+  user_id: string;
+  project_id?: string | null;
+  team_id?: string | null;
+  notif_type: string;
+  title: string;
+  body: string;
+  link?: string | null;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface AuthMeResponse {
+  profile: UserProfile;
+  teams: TeamSummary[];
+  pending_invitations: TeamInvitation[];
+  unread_notifications: number;
+}
+
+export interface AgentConfigItem {
+  id?: string;
+  agent_id: 'nova' | 'pixel' | string;
+  enabled: boolean;
+  display_name: string;
+  role_title: string;
+  persona_prompt: string;
+  model_override?: string | null;
+  temperature: number;
+  auto_propose: boolean;
+  updated_by?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ProjectArtifact {
+  id: string;
+  project_id: string;
+  artifact_type: 'prd' | 'spec' | 'user_stories' | 'design_description' | 'code' | 'ui_prototype' | 'product_plan' | string;
+  title: string;
+  slug: string;
+  format: 'markdown' | 'json' | 'tsx' | 'html' | string;
+  content: string;
+  structured_data: Record<string, any>;
+  current_version: number;
+  status: string;
+  updated_by?: string | null;
+  updated_at: string;
+  created_at: string;
+}
+
+export interface ArtifactVersionItem {
+  id: number;
+  artifact_id: string;
+  version: number;
+  content: string;
+  structured_data: Record<string, any>;
+  change_summary: string;
+  source_proposal_id?: string | null;
+  created_by?: string | null;
+  created_at: string;
+}
+

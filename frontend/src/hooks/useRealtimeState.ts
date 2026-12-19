@@ -1,142 +1,204 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { FullProjectState, HumanIdentity } from '../types';
-import { fetchProjectState } from '../lib/api';
+import { apiFetch, API_BASE, fetchProjectState } from '../lib/api';
+import { getValidAccessToken } from '../lib/supabaseAuth';
 
-const PROJECT_ID = 'demo-ledgerflow';
+export interface RealtimeStateOptions {
+  projectId?: string | null;
+  demoMode?: boolean;
+  userId?: string | null;
+}
 
-export function useRealtimeState() {
+export function useRealtimeState(options: RealtimeStateOptions = {}) {
+  const projectId = options.projectId || null;
+  const demoMode = Boolean(options.demoMode);
+  const authUserId = options.userId || null;
+
   const [identity, setIdentity] = useState<HumanIdentity>(() => {
-    const saved = localStorage.getItem('coframe_identity');
-    return saved === 'alex' || saved === 'maya' ? saved : null;
+    if (authUserId) return authUserId;
+    if (demoMode) {
+      const saved = localStorage.getItem('coframe_identity');
+      return saved === 'alex' || saved === 'maya' ? saved : null;
+    }
+    return null;
   });
+
   const [state, setState] = useState<FullProjectState | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState<boolean>(Boolean(projectId));
   const [error, setError] = useState<string | null>(null);
   const [isConnected, setIsConnected] = useState(false);
 
+  const lastSeqRef = useRef<number>(0);
+  const seenEventIdsRef = useRef<Set<string>>(new Set());
+  const wasConnectedOnceRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (authUserId) {
+      setIdentity(authUserId);
+    } else if (!demoMode) {
+      setIdentity(null);
+    }
+  }, [authUserId, demoMode]);
+
+  useEffect(() => {
+    if (projectId) {
+      localStorage.setItem('coframe_active_project_id', projectId);
+    } else {
+      localStorage.removeItem('coframe_active_project_id');
+      setState(null);
+      setLoading(false);
+    }
+  }, [projectId]);
+
   const refresh = useCallback(async () => {
+    if (!projectId) {
+      setState(null);
+      setLoading(false);
+      return;
+    }
     try {
-      const data = await fetchProjectState(PROJECT_ID);
+      const data = await fetchProjectState(projectId);
       setState(data);
+      if (Array.isArray(data.events) && data.events.length > 0) {
+        const maxSeq = Math.max(...data.events.map((e) => e.sequence_no || 0));
+        if (maxSeq > lastSeqRef.current) lastSeqRef.current = maxSeq;
+      }
       setError(null);
     } catch (err: any) {
-      setError(err.message || 'Failed to load state');
+      setError(err?.message || 'Unable to connect to workspace');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [projectId]);
 
-  const selectIdentity = (newId: HumanIdentity) => {
-    if (newId) {
-      localStorage.setItem('coframe_identity', newId);
+  const selectIdentity = useCallback((id: HumanIdentity) => {
+    setIdentity(id);
+    if (id && (id === 'alex' || id === 'maya')) {
+      localStorage.setItem('coframe_identity', id);
     } else {
       localStorage.removeItem('coframe_identity');
     }
-    setIdentity(newId);
-  };
+  }, []);
 
-  // Initial load
   useEffect(() => {
+    if (!projectId) return;
+    setLoading(true);
+    lastSeqRef.current = 0;
+    wasConnectedOnceRef.current = false;
     refresh();
-  }, [refresh]);
+  }, [projectId, refresh]);
 
-  // WebSocket connection for real-time multiplayer updates & presence
   useEffect(() => {
-    if (!identity) {
+    if (!projectId) {
       setIsConnected(false);
       return;
     }
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const rawWsUrl = (import.meta as any).env?.VITE_WS_URL;
-    const wsUrl = rawWsUrl
-      ? `${String(rawWsUrl).replace(/\/+$/, '')}/ws/${PROJECT_ID}/${identity}`
-      : `${protocol}//${window.location.host}/ws/${PROJECT_ID}/${identity}`;
-
+    const identityKey = authUserId || identity || (demoMode ? 'observer' : 'user');
     let ws: WebSocket | null = null;
-    let pingInterval: ReturnType<typeof setInterval> | undefined;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    let disposed = false;
-    let retryCount = 0;
+    let reconnectTimer: number | null = null;
+    let reconnectAttempt = 0;
+    let unmounted = false;
 
-    const connect = () => {
-      if (disposed) return;
-      try {
-        ws = new WebSocket(wsUrl);
-      } catch {
-        scheduleRetry();
+    const connect = async () => {
+      if (unmounted) return;
+
+      const token = await getValidAccessToken();
+      if (!token && !(demoMode && projectId === 'demo-ledgerflow')) {
+        setIsConnected(false);
         return;
       }
 
-      ws.onopen = () => {
-        if (disposed) return;
+      const rawApiUrl = (import.meta as any).env?.VITE_API_URL;
+      let wsOrigin: string;
+      if (rawApiUrl) {
+        wsOrigin = String(rawApiUrl).replace(/^http/, 'ws').replace(/\/+$/, '');
+      } else {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        wsOrigin = `${protocol}//${window.location.host}`;
+      }
+
+      const query = token ? `?token=${encodeURIComponent(token)}` : '';
+      const wsUrl = `${wsOrigin}/ws/${encodeURIComponent(projectId)}/${encodeURIComponent(identityKey)}${query}`;
+
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        setIsConnected(false);
+        return;
+      }
+
+      ws.onopen = async () => {
+        if (unmounted) return;
         setIsConnected(true);
-        retryCount = 0;
-        refresh();
-        pingInterval = setInterval(() => {
-          if (ws?.readyState === WebSocket.OPEN) {
-            ws.send('ping');
+        reconnectAttempt = 0;
+
+        if (wasConnectedOnceRef.current && lastSeqRef.current > 0) {
+          try {
+            await apiFetch(`${API_BASE}/projects/${projectId}/events?since_sequence_no=${lastSeqRef.current}`);
+          } catch {
+            // Fall through to full state refresh
           }
-        }, 15000);
+          refresh();
+        }
+        wasConnectedOnceRef.current = true;
       };
 
       ws.onmessage = (event) => {
-        if (disposed) return;
-        if (event.data === 'pong') return;
+        if (unmounted) return;
         try {
           const msg = JSON.parse(event.data);
-          // Broadcast to components via window custom event
-          window.dispatchEvent(new CustomEvent('coframe:ws_message', { detail: msg }));
-          // Any backend update triggers state reload
-          refresh();
+          if (msg.event_id) {
+            if (seenEventIdsRef.current.has(msg.event_id)) return;
+            seenEventIdsRef.current.add(msg.event_id);
+            if (seenEventIdsRef.current.size > 500) {
+              const first = seenEventIdsRef.current.values().next().value;
+              if (first) seenEventIdsRef.current.delete(first);
+            }
+          }
+
+          if (msg.type === 'PRESENCE_UPDATE' && Array.isArray(msg.online_members)) {
+            setState((prev) =>
+              prev ? { ...prev, online_members: msg.online_members } : prev
+            );
+          } else {
+            refresh();
+          }
         } catch {
-          // ignore
+          refresh();
         }
       };
 
       ws.onclose = () => {
-        clearInterval(pingInterval);
-        if (!disposed) {
-          setIsConnected(false);
-          scheduleRetry();
-        }
+        if (unmounted) return;
+        setIsConnected(false);
+        reconnectAttempt += 1;
+        const delayMs = Math.min(10000, 1500 * Math.min(reconnectAttempt, 6));
+        reconnectTimer = window.setTimeout(connect, delayMs);
       };
 
       ws.onerror = () => {
-        if (!disposed) setIsConnected(false);
+        // Closed handler handles reconnect cleanly
       };
-    };
-
-    const scheduleRetry = () => {
-      if (disposed || retryTimer) return;
-      const delay = Math.min(1000 * 2 ** retryCount++, 15000);
-      retryTimer = setTimeout(() => {
-        retryTimer = undefined;
-        connect();
-      }, delay);
     };
 
     connect();
 
-    return () => {
-      disposed = true;
-      clearInterval(pingInterval);
-      clearTimeout(retryTimer);
-      ws?.close();
-    };
-  }, [identity, refresh]);
+    const heartbeat = window.setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'PING' }));
+      }
+    }, 25000);
 
-  // Periodic polling fallback when WebSocket is inactive (e.g. serverless environments)
-  useEffect(() => {
-    if (isConnected || !identity) return;
-    const pollTimer = setInterval(() => {
-      refresh();
-    }, 10000);
-    return () => clearInterval(pollTimer);
-  }, [isConnected, identity, refresh]);
+    return () => {
+      unmounted = true;
+      window.clearInterval(heartbeat);
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (ws) ws.close();
+    };
+  }, [projectId, identity, authUserId, demoMode, refresh]);
 
   return {
-    projectId: PROJECT_ID,
     identity,
     selectIdentity,
     state,

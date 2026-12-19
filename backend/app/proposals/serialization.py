@@ -121,6 +121,14 @@ def serialize_proposal_for_api(p: ProposalModel, db: Optional[Any] = None) -> Di
                     )
                 break
 
+    if db and author_id and author_id not in ("alex", "maya", "nova", "pixel", "system", "Legacy / Unknown author"):
+        from backend.app.db.models import UserProfileModel
+        profile = db.query(UserProfileModel).filter(UserProfileModel.id == author_id).first()
+        if profile:
+            author_name = profile.display_name or profile.email or author_name
+            author_role = "Team Collaborator"
+            author_label = f"{author_name} ({author_role})"
+
     return {
         "id": p.id,
         "proposal_id": p.id,
@@ -136,9 +144,12 @@ def serialize_proposal_for_api(p: ProposalModel, db: Optional[Any] = None) -> Di
         "task_id": task_id,
         "run_id": p.run_id,
         "supersedes_proposal_id": p.supersedes_proposal_id,
+        "title": getattr(p, "title", None) or p.summary,
         "summary": p.summary,
+        "rationale": getattr(p, "rationale", None) or p.reasoning,
         "reasoning": p.reasoning,
         "affected_requirements": p.affected_requirements or [],
+        "affected_artifacts": getattr(p, "affected_artifacts", None) or [],
         "target_sections": p.target_sections or [],
         "changes": p.changes or {},
         "base_context_version": p.base_context_version,
@@ -146,6 +157,8 @@ def serialize_proposal_for_api(p: ProposalModel, db: Optional[Any] = None) -> Di
         "base_section_versions": p.base_section_versions or {},
         "requires_decision": p.requires_decision,
         "assigned_decider_id": p.assigned_decider_id,
+        "decided_by_user_id": getattr(p, "decided_by_user_id", None),
+        "decided_at": getattr(p, "decided_at", None),
         "reviewed_by": reviewer_name,
         "review_outcome": getattr(p, "review_outcome", None),
         "review_findings": getattr(p, "review_findings", None) or [],

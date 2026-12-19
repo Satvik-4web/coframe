@@ -27,6 +27,7 @@ class SessionInfo:
     websocket: WebSocket
     identity_key: str
     role: str
+    display_name: str = ""
     status: str = "online"
     section_key: Optional[str] = None
     connected_at: str = ""
@@ -97,6 +98,7 @@ class ConnectionManager:
         identity_key: str,
         session_id: Optional[str] = None,
         role: Optional[str] = None,
+        display_name: Optional[str] = None,
     ) -> str:
         await websocket.accept()
         self._ensure_project(project_id)
@@ -112,6 +114,7 @@ class ConnectionManager:
             websocket=websocket,
             identity_key=identity_key,
             role=role,
+            display_name=display_name or identity_key.capitalize(),
             status="online",
             section_key=None,
             connected_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -267,8 +270,19 @@ class ConnectionManager:
 
         participants: Dict[str, Any] = {}
 
-        # Standard human participants: Alex and Maya
-        for ident, default_role in [("alex", "founder"), ("maya", "designer")]:
+        # Dynamic human participants (real users + demo participants for demo-ledgerflow)
+        tracked_humans: Dict[str, str] = {}
+        if project_id == "demo-ledgerflow":
+            tracked_humans["alex"] = "founder"
+            tracked_humans["maya"] = "designer"
+        for ident, sess_list in human_sessions.items():
+            if ident not in tracked_humans:
+                tracked_humans[ident] = sess_list[0].role or "member"
+        for ident in self.participant_activity.get(project_id, {}).keys():
+            if ident not in tracked_humans:
+                tracked_humans[ident] = "member"
+
+        for ident, default_role in tracked_humans.items():
             sessions = human_sessions.get(ident, [])
             if sessions:
                 # Priority: editing > viewing > working > online > idle
@@ -284,6 +298,7 @@ class ConnectionManager:
 
                 participants[ident] = {
                     "type": "human",
+                    "display_name": sessions[0].display_name or ident.capitalize(),
                     "role": sessions[0].role or default_role,
                     "status": active_status,
                     "is_online": True,
@@ -297,6 +312,7 @@ class ConnectionManager:
                 if act and act.get("status") in ("viewing", "editing", "working"):
                     participants[ident] = {
                         "type": "human",
+                        "display_name": ident.capitalize(),
                         "role": default_role,
                         "status": act["status"],
                         "is_online": True,
@@ -308,6 +324,7 @@ class ConnectionManager:
                 else:
                     participants[ident] = {
                         "type": "human",
+                        "display_name": ident.capitalize(),
                         "role": default_role,
                         "status": "offline",
                         "is_online": False,
@@ -351,7 +368,10 @@ class ConnectionManager:
         if not sess_map:
             return
 
-        text = json.dumps(message)
+        envelope = dict(message)
+        envelope.setdefault("event_id", f"ws_{uuid.uuid4().hex[:10]}")
+        envelope.setdefault("ts_ms", int(time.time() * 1000))
+        text = json.dumps(envelope)
         dead_sockets: List[WebSocket] = []
 
         for session in list(sess_map.values()):

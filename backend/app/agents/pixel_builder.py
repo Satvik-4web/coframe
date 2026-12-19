@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from backend.app.context.pack_builder import create_and_persist_agent_run
 from backend.app.proposals.stamping import stamp_and_persist_proposal
 from backend.app.agents.provider import call_llm_json
-from backend.app.db.models import PixelBuildSessionModel, ProposalModel, utcnow_str
+from backend.app.db.models import PixelBuildSessionModel, ProposalModel, ProjectModel, utcnow_str
 from backend.app.events.logger import log_event
 from backend.app.websocket.manager import ws_manager
 from backend.app.schemas.pixel_builder import (
@@ -351,17 +351,19 @@ def _build_props_for_component(
     comp_title: str,
     instruction: str,
     project_id: str = "demo-ledgerflow",
+    project_name: str = "LedgerFlow",
 ) -> Dict[str, Any]:
     """
     Synthesizes rich, schema-valid UI properties tailored to the given component type
     and user instruction. Truthful and accurate: mock data is explicitly marked as Sample Data.
     """
     short_instr = instruction[:48] if len(instruction) > 48 else instruction
+    effective_name = project_name or ("LedgerFlow" if project_id == "demo-ledgerflow" else "Project")
 
     if comp_type == PixelComponentType.NAVBAR.value:
         return {
             "brand": "COFRAME Live Builder",
-            "title": "LedgerFlow Live Prototype",
+            "title": f"{effective_name} Live Prototype",
             "subtitle": f"Generated for: {short_instr}",
             "badge": "Active Build v2.1",
             "badgeColor": "teal",
@@ -427,7 +429,7 @@ def _build_props_for_component(
                     "change": "Active",
                     "trend": "neutral",
                     "icon": "ShieldCheck",
-                    "period": "Enforced in LedgerFlow",
+                    "period": f"Enforced in {effective_name}",
                 },
             ],
         }
@@ -729,7 +731,9 @@ async def execute_pixel_live_build(
             await asyncio.sleep(0.3)
 
             # Synthesize props
-            props = _build_props_for_component(comp_type, comp_title, instruction, project_id)
+            proj_obj = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+            proj_name = proj_obj.name if proj_obj else ("LedgerFlow" if project_id == "demo-ledgerflow" else "Project")
+            props = _build_props_for_component(comp_type, comp_title, instruction, project_id, project_name=proj_name)
 
             if comp:
                 comp["props"] = props

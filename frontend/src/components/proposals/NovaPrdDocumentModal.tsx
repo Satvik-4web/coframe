@@ -18,6 +18,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { Proposal, HumanIdentity } from '../../types';
+import { canPerformStrategicApproval } from '../../lib/permissions';
 
 interface NovaPrdDocumentModalProps {
   proposal: Proposal;
@@ -45,7 +46,7 @@ export const NovaPrdDocumentModal: React.FC<NovaPrdDocumentModalProps> = ({
   const prd = proposal.prd_data;
   const title = prd?.title || proposal.summary;
   const isConfirmed = proposal.status === 'approved' || prd?.status === 'confirmed';
-  const isAlex = identity === 'alex';
+  const isAlex = canPerformStrategicApproval(identity);
 
   const handleConfirm = async () => {
     setIsConfirming(true);

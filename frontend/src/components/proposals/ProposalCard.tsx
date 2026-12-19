@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Proposal, HumanIdentity } from '../../types';
+import { canPerformStrategicApproval } from '../../lib/permissions';
 import { ProposalProvenanceModal } from './ProposalProvenanceModal';
 import {
   Check,
@@ -88,7 +89,7 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({
   const reviewOutcome = proposal.review_outcome || (reviewer ? 'PASS' : null);
   const decisionOwner = proposal.assigned_decider_id ? proposal.assigned_decider_id.toUpperCase() : 'ALEX';
 
-  const isCurrentAlex = identity === 'alex';
+  const isCurrentAlex = canPerformStrategicApproval(identity);
   const isRestrictedByAlex = proposal.requires_decision && !isCurrentAlex;
 
   const targetSectionsStr = proposal.target_sections.join(', ');

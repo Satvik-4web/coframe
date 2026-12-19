@@ -480,7 +480,7 @@ class HybridRetriever:
             candidate.freshness_score = 1.0
 
         # 5. Source Reliability
-        if candidate.actor_id in ("alex", "maya", "human"):
+        if candidate.actor_id in ("alex", "maya", "human") or candidate.actor_id not in ("nova", "pixel", "system", "seed"):
             candidate.source_reliability = 1.0
         elif candidate.actor_id in ("system", "seed"):
             candidate.source_reliability = 0.9
@@ -557,11 +557,17 @@ class HybridRetriever:
         dec_reqs = set(affected_requirements or [])
 
         lower_desc = task_description.lower()
-        for sec in ["product_brief", "hero", "dashboard", "approval_queue"]:
-            if sec in lower_desc or sec.replace("_", " ") in lower_desc:
+        sec_keys = {c.key for c in candidates if c.source_type == "artifact_section"} | {
+            "product_brief", "hero", "dashboard", "approval_queue"
+        }
+        for sec in sec_keys:
+            if sec.lower() in lower_desc or sec.lower().replace("_", " ") in lower_desc:
                 dec_sections.add(sec)
 
-        for req_k in ["REQ_AUDIENCE", "REQ_METRICS", "REQ_BRAND", "REQ_APPROVAL_POLICY", "REQ_ROLES"]:
+        req_keys = {c.key for c in candidates if c.source_type == "requirement"} | {
+            "REQ_AUDIENCE", "REQ_METRICS", "REQ_BRAND", "REQ_APPROVAL_POLICY", "REQ_ROLES"
+        }
+        for req_k in req_keys:
             if req_k.lower() in lower_desc:
                 dec_reqs.add(req_k)
 

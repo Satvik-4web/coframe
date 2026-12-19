@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { X, Receipt, DollarSign, Calendar, Tag, FileText, AlertTriangle, ShieldCheck } from 'lucide-react';
-import { submitExpense } from '../../lib/api';
+import { submitExpense ,
+  getActiveProjectId,
+} from '../../lib/api';
 import { HumanIdentity } from '../../types';
 
 interface SubmitExpenseModalProps {
@@ -45,7 +47,7 @@ export const SubmitExpenseModal: React.FC<SubmitExpenseModalProps> = ({
     setSubmitting(true);
     setError(null);
     try {
-      await submitExpense('demo-ledgerflow', {
+      await submitExpense(getActiveProjectId(), {
         amount: numAmount,
         currency,
         category,

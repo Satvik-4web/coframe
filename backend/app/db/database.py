@@ -1,5 +1,6 @@
 import os
 import shutil
+import importlib.util
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
@@ -12,9 +13,24 @@ is_serverless = (
     or not os.access(".", os.W_OK)
 )
 
-raw_db_url = os.getenv("DATABASE_URL", "")
 
-if is_serverless and (not raw_db_url or "sqlite" in raw_db_url.lower()):
+def _normalize_database_url(raw_url: str) -> str:
+    url = raw_url.strip()
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if url.startswith("postgresql://") and "+" not in url.split("://", 1)[0]:
+        if importlib.util.find_spec("psycopg") is not None:
+            url = "postgresql+psycopg://" + url[len("postgresql://"):]
+        elif importlib.util.find_spec("psycopg2") is not None:
+            url = "postgresql+psycopg2://" + url[len("postgresql://"):]
+    return url
+
+
+raw_db_url = os.getenv("DATABASE_URL", "").strip()
+
+if raw_db_url and (raw_db_url.startswith("postgresql") or raw_db_url.startswith("postgres://")):
+    DATABASE_URL = _normalize_database_url(raw_db_url)
+elif is_serverless and (not raw_db_url or "sqlite" in raw_db_url.lower()):
     tmp_db = "/tmp/coframe.db"
     if not os.path.exists(tmp_db):
         candidates = [
@@ -35,16 +51,18 @@ elif raw_db_url:
 else:
     DATABASE_URL = "sqlite:///./coframe.db"
 
-# For SQLite, enable check_same_thread=False
 connect_args = {}
+engine_kwargs = {"echo": False, "future": True}
 if DATABASE_URL.startswith("sqlite"):
     connect_args = {"check_same_thread": False}
+else:
+    engine_kwargs["pool_pre_ping"] = True
+    engine_kwargs["pool_recycle"] = 300
 
 engine = create_engine(
     DATABASE_URL,
     connect_args=connect_args,
-    echo=False,
-    future=True,
+    **engine_kwargs,
 )
 
 SessionLocal = sessionmaker(

@@ -1,8 +1,9 @@
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from backend.app.api.auth import require_project_access
 from backend.app.db.database import get_db
 from backend.app.db.models import (
     DelegationModel,
@@ -35,8 +36,9 @@ class CompleteDelegationRequest(BaseModel):
 
 
 @router.get("")
-def list_delegations(project_id: str, db: Session = Depends(get_db)):
+def list_delegations(project_id: str, request: Request, db: Session = Depends(get_db)):
     """Lists all agent-to-agent delegations for the workspace."""
+    require_project_access(request, project_id, db, permission="view")
     delegations = (
         db.query(DelegationModel)
         .filter(DelegationModel.project_id == project_id)
@@ -73,9 +75,11 @@ def list_delegations(project_id: str, db: Session = Depends(get_db)):
 async def create_delegation(
     project_id: str,
     body: CreateDelegationRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """Creates a new agent-to-agent delegation assignment."""
+    require_project_access(request, project_id, db, permission="agent:run")
     if body.source_agent.lower() == body.target_agent.lower():
         raise HTTPException(status_code=400, detail="Self-delegation is prohibited.")
 
@@ -154,13 +158,13 @@ async def create_delegation(
 @router.post("/demo-nova-to-pixel")
 async def trigger_demo_delegation(
     project_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
     Demonstrates OpenAgents Phase 5: Agent-to-Agent Delegation.
-    NOVA strategizes an enterprise expense governance policy, delegates implementation
-    to PIXEL, and PIXEL engineers the approval policy queue component.
     """
+    require_project_access(request, project_id, db, permission="agent:run")
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -252,9 +256,11 @@ async def trigger_demo_delegation(
 async def retry_delegation_endpoint(
     project_id: str,
     delegation_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """Retries a failed or stalled agent delegation."""
+    require_project_access(request, project_id, db, permission="agent:run")
     from backend.app.agents.delegation_service import retry_pixel_delegation
     try:
         result = await retry_pixel_delegation(db, project_id, delegation_id)
