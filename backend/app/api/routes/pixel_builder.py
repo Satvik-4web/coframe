@@ -1,7 +1,8 @@
 import asyncio
 import logging
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from backend.app.api.auth import require_project_access
 from sqlalchemy.orm import Session
 
 from backend.app.db.database import get_db, SessionLocal
@@ -86,8 +87,12 @@ async def _run_pixel_live_build_background(
 async def start_pixel_build(
     project_id: str,
     payload: PixelBuildRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
+    ctx = require_project_access(
+        request, project_id, db, permission="agent:run", fallback_demo_identity=payload.submitter_id
+    )
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -109,7 +114,7 @@ async def start_pixel_build(
     if not instruction:
         raise HTTPException(status_code=400, detail="Instruction cannot be empty")
 
-    submitter_id = payload.submitter_id or "alex"
+    submitter_id = ctx.user_id if (ctx.authenticated and not ctx.is_demo) else (payload.submitter_id or "alex")
 
     # Prevent concurrent duplicate builds on the exact same project if one is actively running
     active_session = (
@@ -165,8 +170,10 @@ async def start_pixel_build(
 @router.get("/build/latest", response_model=Optional[PixelBuildSessionResponse])
 def get_latest_pixel_build(
     project_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
+    require_project_access(request, project_id, db, permission="view")
     session = (
         db.query(PixelBuildSessionModel)
         .filter(PixelBuildSessionModel.project_id == project_id)
@@ -182,8 +189,10 @@ def get_latest_pixel_build(
 def get_pixel_build_by_id(
     project_id: str,
     session_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
+    require_project_access(request, project_id, db, permission="view")
     session = (
         db.query(PixelBuildSessionModel)
         .filter(

@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { X, CornerDownRight, AlertCircle } from 'lucide-react';
-import { redirectProposal } from '../../lib/api';
+import { redirectProposal ,
+  getActiveProjectId,
+} from '../../lib/api';
 
 interface RedirectModalProps {
   proposalId: string;
@@ -33,7 +35,7 @@ export const RedirectModal: React.FC<RedirectModalProps> = ({
     setError(null);
 
     try {
-      await redirectProposal('demo-ledgerflow', proposalId, decidedBy, instruction);
+      await redirectProposal(getActiveProjectId(), proposalId, decidedBy, instruction);
       onSuccess();
       onClose();
     } catch (err: any) {

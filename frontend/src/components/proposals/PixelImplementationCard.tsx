@@ -17,6 +17,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { Proposal, HumanIdentity } from '../../types';
+import { canPerformStrategicApproval } from '../../lib/permissions';
 
 interface PixelImplementationCardProps {
   proposal: Proposal;
@@ -56,7 +57,7 @@ export const PixelImplementationCard: React.FC<PixelImplementationCardProps> = (
   const isConflict = proposal.status === 'conflict' || Boolean(proposal.is_conflicted);
   const isPending = proposal.status === 'pending_review' || isConflict;
 
-  const isCurrentAlex = identity === 'alex';
+  const isCurrentAlex = canPerformStrategicApproval(identity);
   const isRestrictedByAlex = proposal.requires_decision && !isCurrentAlex;
 
   const timeStr = proposal.created_at

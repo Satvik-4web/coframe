@@ -10,7 +10,9 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { HumanIdentity } from '../../types';
-import { analyseProductPrompt } from '../../lib/api';
+import { analyseProductPrompt ,
+  getActiveProjectId,
+} from '../../lib/api';
 
 interface ProductPromptModalProps {
   isOpen: boolean;
@@ -67,7 +69,7 @@ export const ProductPromptModal: React.FC<ProductPromptModalProps> = ({
         prompt.trim(),
         constraints.trim() || undefined,
         identity || 'alex',
-        'demo-ledgerflow',
+        getActiveProjectId(),
         referenceNote.trim() ? [referenceNote.trim()] : undefined
       );
       if (res.prd) {

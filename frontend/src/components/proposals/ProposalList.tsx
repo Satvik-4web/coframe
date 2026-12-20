@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Proposal, HumanIdentity, ArtifactSection, ProposalStats } from '../../types';
+import { canPerformStrategicApproval } from '../../lib/permissions';
 import { ProposalCard } from './ProposalCard';
 import { NovaPrdCard } from './NovaPrdCard';
 import { NovaPrdDocumentModal } from './NovaPrdDocumentModal';
@@ -17,6 +18,7 @@ import {
   confirmProposalRequirements,
   fetchProposalStats,
   resolveProposalConflict,
+  getActiveProjectId,
 } from '../../lib/api';
 import {
   GitPullRequest,
@@ -78,7 +80,7 @@ export const ProposalList: React.FC<ProposalListProps> = ({
   const loadStats = async () => {
     try {
       setIsStatsLoading(true);
-      const data = await fetchProposalStats('demo-ledgerflow');
+      const data = await fetchProposalStats(getActiveProjectId());
       setStats(data);
     } catch (e) {
       console.warn('Could not fetch proposal stats from backend:', e);
@@ -155,7 +157,8 @@ export const ProposalList: React.FC<ProposalListProps> = ({
   const needsAttentionProposals = proposals.filter((p) => {
     if (p.status !== 'pending_review' && !isProposalConflicted(p)) return false;
     if (p.requires_decision) {
-      return (p.assigned_decider_id || 'alex').toLowerCase() === (identity || 'alex').toLowerCase();
+      if (canPerformStrategicApproval(identity)) return true;
+      return (p.assigned_decider_id || 'alex').toLowerCase() === (identity || '').toLowerCase();
     }
     return true;
   });
@@ -194,7 +197,7 @@ export const ProposalList: React.FC<ProposalListProps> = ({
   const handleApprove = async (proposalId: string) => {
     setActionError(null);
     try {
-      await approveProposal('demo-ledgerflow', proposalId, identity || 'alex');
+      await approveProposal(getActiveProjectId(), proposalId, identity || 'alex');
       onRefresh();
       loadStats();
     } catch (err: any) {
@@ -206,7 +209,7 @@ export const ProposalList: React.FC<ProposalListProps> = ({
   const handleReject = async (proposalId: string) => {
     setActionError(null);
     try {
-      await rejectProposal('demo-ledgerflow', proposalId, identity || 'alex', 'Rejected via review UI');
+      await rejectProposal(getActiveProjectId(), proposalId, identity || 'alex', 'Rejected via review UI');
       onRefresh();
       loadStats();
     } catch (err: any) {
@@ -218,7 +221,7 @@ export const ProposalList: React.FC<ProposalListProps> = ({
   const handleReconcile = async (proposalId: string) => {
     setActionError(null);
     try {
-      await reconcileProposal('demo-ledgerflow', proposalId, identity || 'maya');
+      await reconcileProposal(getActiveProjectId(), proposalId, identity || 'maya');
       onRefresh();
       loadStats();
     } catch (err: any) {
@@ -231,7 +234,7 @@ export const ProposalList: React.FC<ProposalListProps> = ({
     setActionError(null);
     try {
       await confirmProposalRequirements(
-        'demo-ledgerflow',
+        getActiveProjectId(),
         proposalId,
         identity || 'alex',
         `Confirmed by ${identity || 'alex'}. Handing off to PIXEL for autonomous implementation.`

@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { Sparkles, Bot, Code2, Users, ArrowRight, CornerDownLeft } from 'lucide-react';
 import { HumanIdentity } from '../../types';
-import { sendChatMessage } from '../../lib/api';
+import { sendChatMessage ,
+  getActiveProjectId,
+} from '../../lib/api';
 
 interface OverviewQuickChatProps {
   identity: HumanIdentity;
@@ -51,7 +53,7 @@ export const OverviewQuickChat: React.FC<OverviewQuickChatProps> = ({
     setSendError(null);
     try {
       const sender = identity || 'alex';
-      await sendChatMessage('demo-ledgerflow', defaultConversationId, {
+      await sendChatMessage(getActiveProjectId(), defaultConversationId, {
         sender_id: sender,
         message_content: text,
         recipient: targetRecipient,

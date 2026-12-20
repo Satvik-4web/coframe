@@ -1,8 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { AgentRun, HumanIdentity, Delegation } from '../../types';
-import { getAgentContextPack, restartAgent } from '../../lib/api';
+import { getAgentContextPack, restartAgent ,
+  getActiveProjectId,
+} from '../../lib/api';
 import { DelegationTimeline } from '../delegation/DelegationTimeline';
 import { MCPToolExplorer } from '../mcp/MCPToolExplorer';
+import { AgentConfigPanel } from '../saas/AgentConfigPanel';
+import { canPerformStrategicApproval } from '../../lib/permissions';
 import { ContextInspector } from '../context-inspector/ContextInspector';
 import {
   Bot,
@@ -50,7 +54,7 @@ export const AITeamView: React.FC<AITeamViewProps> = ({
   const fetchPack = async (agent: 'nova' | 'pixel') => {
     setLoading(true);
     try {
-      const data = await getAgentContextPack('demo-ledgerflow', agent);
+      const data = await getAgentContextPack(getActiveProjectId(), agent);
       setPackData(data);
     } catch {
       setPackData(null);
@@ -66,7 +70,7 @@ export const AITeamView: React.FC<AITeamViewProps> = ({
   const handleRestart = async (agent: 'nova' | 'pixel') => {
     setRestarting(true);
     try {
-      await restartAgent('demo-ledgerflow', agent);
+      await restartAgent(getActiveProjectId(), agent);
       await fetchPack(agent);
       onRefresh();
     } catch (err) {
@@ -471,6 +475,12 @@ export const AITeamView: React.FC<AITeamViewProps> = ({
       {activeSubTab === 'mcp' && (
         <MCPToolExplorer identity={identity} onNavigateTab={onNavigateTab} />
       )}
+
+      {/* Per-Project Agent Configuration (NOVA & PIXEL) */}
+      <AgentConfigPanel
+        projectId={getActiveProjectId()}
+        canEdit={canPerformStrategicApproval(identity)}
+      />
     </div>
   );
 };

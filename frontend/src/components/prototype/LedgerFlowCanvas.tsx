@@ -6,7 +6,9 @@ import { LedgerFlowApprovalQueue } from './LedgerFlowApprovalQueue';
 import { ManualHeroEditModal } from './ManualHeroEditModal';
 import { SubmitExpenseModal } from './SubmitExpenseModal';
 import { Edit3, CheckCircle, Target, Sparkles, AlertCircle, ArrowUpRight, Layers, Palette, Plus, Receipt } from 'lucide-react';
-import { fetchExpenses, updateRequirement } from '../../lib/api';
+import { fetchExpenses, updateRequirement ,
+  getActiveProjectId,
+} from '../../lib/api';
 
 interface LedgerFlowCanvasProps {
   sections: Record<string, ArtifactSection>;
@@ -35,7 +37,7 @@ export const LedgerFlowCanvas: React.FC<LedgerFlowCanvasProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    fetchExpenses('demo-ledgerflow').then(({ metrics, approval_threshold }) => {
+    fetchExpenses(getActiveProjectId()).then(({ metrics, approval_threshold }) => {
       if (!cancelled) {
         setExpenseMetrics(metrics);
         setApprovalThreshold(approval_threshold);
@@ -65,7 +67,7 @@ export const LedgerFlowCanvas: React.FC<LedgerFlowCanvasProps> = ({
   const handleAudienceSubmit = async () => {
     setIsUpdatingReq(true);
     try {
-      await updateRequirement('demo-ledgerflow', 'REQ_AUDIENCE', newAudienceVal, identity || 'alex');
+      await updateRequirement(getActiveProjectId(), 'REQ_AUDIENCE', newAudienceVal, identity || 'alex');
       setEditingAudience(false);
       onRefresh();
     } catch (err) {

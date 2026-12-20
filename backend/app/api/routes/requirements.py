@@ -1,7 +1,9 @@
 from typing import Any, Dict, Optional, List
+import re
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.app.db.database import get_db
 from backend.app.db.models import (
@@ -13,11 +15,17 @@ from backend.app.db.models import (
 from backend.app.events.logger import log_event
 from backend.app.impact.impact_engine import calculate_requirement_impact
 from backend.app.websocket.manager import ws_manager
-from backend.app.api.auth import get_current_identity, verify_governance_authorization
+from backend.app.api.auth import get_current_identity, require_project_access, verify_governance_authorization
 
 router = APIRouter(tags=["requirements"])
 
 ALLOWED_EDITORS = {"alex", "maya", "admin", "system"}
+
+
+class RequirementCreateRequest(BaseModel):
+    requirement_key: Optional[str] = Field(None, max_length=64)
+    title: str = Field(..., min_length=2, max_length=255)
+    value: Any
 
 
 class RequirementUpdateRequest(BaseModel):
@@ -27,7 +35,8 @@ class RequirementUpdateRequest(BaseModel):
 
 
 @router.get("/projects/{project_id}/requirements")
-async def list_requirements(project_id: str, db: Session = Depends(get_db)):
+async def list_requirements(project_id: str, request: Request, db: Session = Depends(get_db)):
+    require_project_access(request, project_id, db, permission="view")
     reqs = db.query(RequirementModel).filter(RequirementModel.project_id == project_id).all()
     return [
         {
@@ -42,6 +51,83 @@ async def list_requirements(project_id: str, db: Session = Depends(get_db)):
         }
         for r in reqs
     ]
+
+
+@router.post("/projects/{project_id}/requirements")
+async def create_requirement(
+    project_id: str,
+    body: RequirementCreateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    ctx = require_project_access(request, project_id, db, permission="requirement:edit")
+    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    raw_key = body.requirement_key or re.sub(r"[^A-Z0-9]+", "_", body.title.upper()).strip("_")
+    if not raw_key.startswith("REQ_"):
+        raw_key = f"REQ_{raw_key}"
+    req_key = raw_key[:64]
+
+    existing = (
+        db.query(RequirementModel)
+        .filter(RequirementModel.project_id == project_id, RequirementModel.requirement_key == req_key)
+        .first()
+    )
+    if existing:
+        req_key = f"{req_key[:56]}_{uuid.uuid4().hex[:6].upper()}"
+
+    now = utcnow_str()
+    req = RequirementModel(
+        id=f"{project_id}-req-{uuid.uuid4().hex[:8]}",
+        project_id=project_id,
+        requirement_key=req_key,
+        title=body.title.strip(),
+        value=body.value,
+        version=1,
+        status="approved",
+        updated_by=ctx.user_id,
+        updated_at=now,
+    )
+    db.add(req)
+    db.add(
+        RequirementVersionModel(
+            id=f"{req.id}-v1",
+            project_id=project_id,
+            requirement_key=req_key,
+            title=req.title,
+            value=req.value,
+            version=1,
+            status="approved",
+            updated_by=ctx.user_id,
+            created_at=now,
+        )
+    )
+    project.context_version += 1
+    project.updated_at = now
+    db.commit()
+
+    log_event(
+        db=db,
+        project_id=project_id,
+        actor_type="human",
+        actor_id=ctx.user_id,
+        event_type="HUMAN_REQUIREMENT_CREATED",
+        context_version=project.context_version,
+        artifact_version=project.artifact_version,
+        payload={"requirement_key": req_key, "title": req.title, "value": body.value},
+        auto_commit=True,
+    )
+    await ws_manager.broadcast(project_id, {"type": "REQUIREMENT_CREATED", "requirement_key": req_key})
+    return {
+        "id": req.id,
+        "requirement_key": req.requirement_key,
+        "title": req.title,
+        "value": req.value,
+        "version": req.version,
+        "status": req.status,
+    }
 
 
 @router.patch("/projects/{project_id}/requirements/{requirement_key}")
@@ -59,14 +145,25 @@ async def update_requirement(
     increments project context_version, appends event,
     and executes selective staleness check on pending proposals.
     """
-    caller = get_current_identity(request, db)
     is_founder_req = requirement_key in ("REQ_AUDIENCE", "REQ_GOAL", "REQ_APPROVAL_POLICY")
-    verified_editor = verify_governance_authorization(
-        caller=caller,
-        claimed_identity=body.editor_id,
-        action_type="founder_requirement" if is_founder_req else "requirement_edit",
-        db=db,
-        project_id=project_id,
+    ctx = require_project_access(
+        request,
+        project_id,
+        db,
+        permission="requirement:edit_strategic" if is_founder_req else "requirement:edit",
+        fallback_demo_identity=body.editor_id,
+    )
+    caller = get_current_identity(request, db)
+    verified_editor = (
+        ctx.user_id
+        if (ctx.authenticated and not ctx.is_demo)
+        else verify_governance_authorization(
+            caller=caller,
+            claimed_identity=body.editor_id,
+            action_type="founder_requirement" if is_founder_req else "requirement_edit",
+            db=db,
+            project_id=project_id,
+        )
     )
 
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).with_for_update(nowait=False).first()
@@ -225,8 +322,10 @@ async def update_requirement(
 async def get_requirement_history(
     project_id: str,
     requirement_key: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
+    require_project_access(request, project_id, db, permission="view")
     """
     Exposes historical versions for a requirement, allowing comparison between
     the current approved version and prior/outdated versions.

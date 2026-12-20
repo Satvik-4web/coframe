@@ -1,8 +1,9 @@
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from backend.app.api.auth import require_project_access
 from backend.app.db.database import get_db
 from backend.app.db.models import (
     ApprovalRequestModel,
@@ -28,10 +29,12 @@ class ResolveApprovalRequest(BaseModel):
 @router.get("")
 def list_approvals(
     project_id: str,
+    request: Request,
     status: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
     """Lists human approval requests for the workspace."""
+    require_project_access(request, project_id, db, permission="view")
     query = db.query(ApprovalRequestModel).filter(ApprovalRequestModel.project_id == project_id)
     if status:
         query = query.filter(ApprovalRequestModel.status == status)
@@ -70,12 +73,16 @@ async def resolve_approval(
     project_id: str,
     approval_id: str,
     body: ResolveApprovalRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
     Resolves a pending human approval request with server-side identity validation.
-    Restricts high-impact signoffs to the assigned decider (Alex).
+    Restricts high-impact signoffs to the assigned decider (Alex) or Team Owner/Admin.
     """
+    ctx = require_project_access(
+        request, project_id, db, permission="proposal:approve_high_impact", fallback_demo_identity=body.decided_by
+    )
     approval = (
         db.query(ApprovalRequestModel)
         .filter(ApprovalRequestModel.project_id == project_id, ApprovalRequestModel.id == approval_id)
@@ -87,15 +94,16 @@ async def resolve_approval(
     if approval.status != "pending":
         raise HTTPException(status_code=400, detail=f"Approval request already resolved as '{approval.status}'")
 
-    decider = body.decided_by.lower().strip()
-    required_decider = approval.assigned_decider_id.lower().strip()
-
-    # Strict server-side permission validation
-    if required_decider and decider != required_decider:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Access denied: High-impact decision '{approval.title}' requires approval by {approval.assigned_decider_id.capitalize()} (Decision Owner). {body.decided_by.capitalize()} cannot resolve this request.",
-        )
+    if ctx.authenticated and not ctx.is_demo:
+        decider = ctx.user_id
+    else:
+        decider = body.decided_by.lower().strip()
+        required_decider = (approval.assigned_decider_id or "").lower().strip()
+        if required_decider and decider != required_decider:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Access denied: High-impact decision '{approval.title}' requires approval by {approval.assigned_decider_id.capitalize()} (Decision Owner). {body.decided_by.capitalize()} cannot resolve this request.",
+            )
 
     action = (body.action or body.decision or "approved").lower().strip()
     approval.status = action

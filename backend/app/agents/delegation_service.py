@@ -497,7 +497,7 @@ async def delegate_confirmed_prd_to_pixel(
     # Keep status pending_review for Human Approval
     pixel_prop.status = "pending_review"
     pixel_prop.requires_decision = True
-    pixel_prop.assigned_decider_id = "alex"
+    pixel_prop.assigned_decider_id = "alex" if project_id == "demo-ledgerflow" else None
 
     # 7. Finalize Delegation and Run
     delegation.result_proposal_id = pixel_prop.id
@@ -522,7 +522,7 @@ async def delegate_confirmed_prd_to_pixel(
         create_system_chat_notification(
             db=db,
             project_id=project_id,
-            conversation_id="conv_team_ledgerflow",
+            conversation_id="conv_team_ledgerflow" if project_id == "demo-ledgerflow" else None,
             content=f"Engineering Delivery: PIXEL completed implementation task '{delegation.id[-6:]}' and submitted proposal #{pixel_prop.id[-6:]} based on confirmed PRD '{prd_title}'. NOVA reviewed (Verdict: {review_result.verdict}). Ready for Alex's review.",
             related_proposal_id=pixel_prop.id,
             related_task_id=delegation.id,

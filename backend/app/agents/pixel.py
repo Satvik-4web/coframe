@@ -422,7 +422,7 @@ async def reconcile_pixel_proposal(
     new_proposal.base_context_version = project.context_version
     new_proposal.status = "pending_review"
     new_proposal.requires_decision = True
-    new_proposal.assigned_decider_id = "alex"
+    new_proposal.assigned_decider_id = "alex" if project_id == "demo-ledgerflow" else None
 
     # NOVA Review on reconciled proposal
     review_dict = dict(raw_output)

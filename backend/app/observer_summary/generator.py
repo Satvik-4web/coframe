@@ -169,8 +169,6 @@ async def generate_observer_summary(
             what_changed = f"Smart Impact Engine analyzed {stale_c} stale and {conflict_c} conflicted proposal(s)."
             why = f"Dependency registry detected updates to {len(payload.get('changed_requirements', []))} requirement(s)."
             what_happens_next = "Review Attention Required cards or reconcile affected proposals."
-            why = payload.get("task", "Cross-agent task delegation.")
-            what_happens_next = f"{payload.get('target_agent', 'PIXEL').upper()} will engineer proposal."
 
         elif etype in ["DELEGATION_COMPLETED", "delegation.completed"]:
             what_changed = f"Delegation completed by {payload.get('target_agent', 'PIXEL').upper()}."

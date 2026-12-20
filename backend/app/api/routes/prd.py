@@ -2,7 +2,8 @@ import uuid
 import datetime
 import logging
 from typing import Dict, Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from backend.app.api.auth import require_project_access
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
@@ -168,15 +169,19 @@ async def analyse_product_prompt(
     project_id: str,
     req: PRDAnalyseRequest,
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """
-    Stage 1-3: Alex submits a natural-language product idea or objective.
+    Stage 1-3: Submits a natural-language product idea or objective.
     NOVA analyses the prompt and generates a structured Product Requirements Document.
     """
+    ctx = require_project_access(
+        request, project_id, db, permission="requirement:edit", fallback_demo_identity=req.submitter_id
+    )
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if req.submitter_id != "alex":
+    if ctx.is_demo and req.submitter_id.lower() != "alex":
         raise HTTPException(status_code=403, detail="Only Alex can start a product requirements review")
 
     prompt_text = req.prompt.strip()
@@ -188,46 +193,71 @@ async def analyse_product_prompt(
     prd_version = existing_count + 1
 
     # Extract or synthesize structured PRD attributes
-    is_enterprise = any(k in prompt_text.lower() for k in ["enterprise", "tiered", "policy", "corporate", "multi-currency", "treasury"])
+    is_ledgerflow_demo = project_id == "demo-ledgerflow"
+    is_enterprise = is_ledgerflow_demo and any(k in prompt_text.lower() for k in ["enterprise", "tiered", "policy", "corporate", "multi-currency", "treasury"])
     
-    title = "Enterprise Spend Governance & Real-Time Approval Matrix" if is_enterprise else f"Product Enhancement: {prompt_text[:40]}"
+    title = (
+        "Enterprise Spend Governance & Real-Time Approval Matrix"
+        if is_enterprise
+        else f"{project.name}: {prompt_text[:48]}"
+    )
     objective = (
         "Establish an enterprise-grade financial management workflow with tiered manager sign-offs, automated policy verification, and live budget tracking."
         if is_enterprise
-        else f"Deliver product capabilities solving: {prompt_text}"
+        else f"Deliver {project.name} capabilities addressing: {prompt_text}"
     )
-    target_audience = "Enterprise finance controllers, budget owners, and VP leads" if is_enterprise else "Agile product and finance teams"
+    target_audience = (
+        "Enterprise finance controllers, budget owners, and VP leads"
+        if is_enterprise
+        else (project.target_users or "Product teams and target end users")
+    )
     problem_statement = (
         "Lack of granular spending controls and missing approval audit trails cause compliance risk for scaling enterprises."
         if is_enterprise
-        else f"Friction in current workflow: {prompt_text}"
+        else (project.problem_statement or f"User problem to solve: {prompt_text}")
     )
     product_direction = (
         "Implement deterministic role-based expense routing with automated flags for amounts exceeding $500/$1,000 threshold limits."
         if is_enterprise
-        else "Deliver intuitive UI components and updated metric dashboards."
+        else (project.product_goals or "Deliver intuitive, human-verified product capabilities and clear UX flows.")
     )
 
-    functional_requirements = [
-        {
-            "id": f"FR-{prd_version}.1",
-            "title": "Configurable Expense Approval Policy",
-            "description": "Enforce tiered escalation policy where expenses exceeding threshold require Alex/VP authorization.",
-            "priority": "High",
-        },
-        {
-            "id": f"FR-{prd_version}.2",
-            "title": "Live Financial Health Dashboard",
-            "description": "Display real-time monthly spend, active cards, and category breakdowns with department filtering.",
-            "priority": "High",
-        },
-        {
-            "id": f"FR-{prd_version}.3",
-            "title": "Audit-Logged Receipt Decisions",
-            "description": "Every approval, rejection, or redirection must record decider identity and structured rationale.",
-            "priority": "Medium",
-        },
-    ]
+    if is_ledgerflow_demo:
+        functional_requirements = [
+            {
+                "id": f"FR-{prd_version}.1",
+                "title": "Configurable Expense Approval Policy",
+                "description": "Enforce tiered escalation policy where expenses exceeding threshold require Alex/VP authorization.",
+                "priority": "High",
+            },
+            {
+                "id": f"FR-{prd_version}.2",
+                "title": "Live Financial Health Dashboard",
+                "description": "Display real-time monthly spend, active cards, and category breakdowns with department filtering.",
+                "priority": "High",
+            },
+            {
+                "id": f"FR-{prd_version}.3",
+                "title": "Audit-Logged Receipt Decisions",
+                "description": "Every approval, rejection, or redirection must record decider identity and structured rationale.",
+                "priority": "Medium",
+            },
+        ]
+    else:
+        functional_requirements = [
+            {
+                "id": f"FR-{prd_version}.1",
+                "title": f"Core Workflow for {project.name}",
+                "description": f"Implement primary user journey supporting: {prompt_text}",
+                "priority": "High",
+            },
+            {
+                "id": f"FR-{prd_version}.2",
+                "title": "Collaborative Review & Traceability",
+                "description": "Track decisions, artifact updates, and team approvals with full version history.",
+                "priority": "High",
+            },
+        ]
 
     non_functional_requirements = [
         {
@@ -238,20 +268,30 @@ async def analyse_product_prompt(
         {
             "id": f"NFR-{prd_version}.2",
             "title": "Atomic Optimistic Lock Protection",
-            "description": "All section edits enforce compare-and-swap version checks to prevent overwrite collisions.",
+            "description": "All edits enforce compare-and-swap version checks to prevent overwrite collisions.",
         },
     ]
 
     constraints = [
-        req.constraints or "Must integrate smoothly with existing LedgerFlow React prototype and SQLite database.",
+        req.constraints or (
+            "Must integrate smoothly with existing LedgerFlow React prototype and SQLite database."
+            if is_ledgerflow_demo
+            else f"Must align with {project.name} architecture and team permission boundaries."
+        ),
         "Server-side role verification required for all high-impact actions.",
     ]
     constraints.extend(note.strip() for note in (req.reference_materials or []) if note.strip())
 
-    assumptions = [
-        "Alex acts as the primary founder and decision owner for all tier-1 policies.",
-        "Initial rollout targets USD corporate expense accounts.",
-    ]
+    assumptions = (
+        [
+            "Alex acts as the primary founder and decision owner for all tier-1 policies.",
+            "Initial rollout targets USD corporate expense accounts.",
+        ]
+        if is_ledgerflow_demo
+        else [
+            f"Team owner/admin approves high-impact changes for {project.name}.",
+        ]
+    )
 
     dependencies = ["REQ_AUDIENCE", "REQ_APPROVAL_POLICY", "REQ_METRICS"]
 
@@ -282,13 +322,14 @@ async def analyse_product_prompt(
     try:
         result = await call_llm_json(
             system_prompt=(
-                "You are NOVA, a product strategist for the existing LedgerFlow expense management demo. "
-                "Return ONLY a JSON object with string fields title, objective, target_audience, "
+                f"You are NOVA, a product strategist collaborating on the '{project.name}' project"
+                + (f" ({project.description})" if project.description else "")
+                + ". Return ONLY a JSON object with string fields title, objective, target_audience, "
                 "problem_statement, product_direction; arrays of objects functional_requirements "
                 "(title, description, priority), non_functional_requirements (title, description), "
                 "acceptance_criteria as objects with 1-based requirement_index and a criteria string array, "
                 "and arrays of strings assumptions, missing_information. Tailor every field to the "
-                "user's actual request. Describe proposals, not features already implemented. "
+                "user's actual request and project context. Describe proposals, not features already implemented. "
                 "Do not claim a working integration that is not in the prompt."
             ),
             user_prompt=f"Product request: {prompt_text}\nConstraints: {req.constraints or 'None given'}\nReference notes: {', '.join(req.reference_materials or []) or 'None given'}",
@@ -440,8 +481,9 @@ async def analyse_product_prompt(
 
 
 @router.get("/latest")
-async def get_latest_prd(project_id: str, db: Session = Depends(get_db)):
+async def get_latest_prd(project_id: str, request: Request, db: Session = Depends(get_db)):
     """Returns the latest PRD for the project."""
+    require_project_access(request, project_id, db, permission="view")
     prd = (
         db.query(PRDModel)
         .filter(PRDModel.project_id == project_id)
@@ -490,9 +532,11 @@ async def update_prd(
     project_id: str,
     prd_id: str,
     req: PRDUpdateRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
-    """Allows Alex to edit requirements, assumptions, and answer clarifying questions."""
+    """Allows authorized team members to edit requirements, assumptions, and clarifying questions."""
+    require_project_access(request, project_id, db, permission="requirement:edit")
     prd = db.query(PRDModel).filter(PRDModel.id == prd_id, PRDModel.project_id == project_id).first()
     if not prd:
         raise HTTPException(status_code=404, detail="PRD not found")
@@ -534,18 +578,29 @@ async def confirm_prd(
     prd_id: str,
     req: PRDConfirmRequest,
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
     """
-    Stage 4-7: Alex confirms PRD.
+    Stage 4-7: Authorized product owner/admin confirms PRD.
     Updates requirement state, creates Implementation Plan for PIXEL,
     and generates PIXEL prototype proposal.
     """
+    ctx = require_project_access(
+        request, project_id, db, permission="requirement:edit_strategic", fallback_demo_identity=req.confirmed_by
+    )
     prd = db.query(PRDModel).filter(PRDModel.id == prd_id, PRDModel.project_id == project_id).first()
     if not prd:
         raise HTTPException(status_code=404, detail="PRD not found")
 
-    if req.confirmed_by != "alex":
-        raise HTTPException(status_code=403, detail="Only Alex can confirm product requirements")
+    if ctx.is_demo:
+        if req.confirmed_by.lower() != "alex":
+            raise HTTPException(status_code=403, detail="Only Alex can confirm product requirements")
+        confirmer = "alex"
+        confirmer_label = "Alex"
+    else:
+        confirmer = ctx.user_id
+        confirmer_label = ctx.display_name or ctx.email or ctx.user_id
+
     if prd.status != "awaiting_confirmation":
         raise HTTPException(status_code=409, detail="PRD is not awaiting confirmation")
 
@@ -555,7 +610,7 @@ async def confirm_prd(
 
     # Mark PRD confirmed
     prd.status = "confirmed"
-    prd.confirmed_by = req.confirmed_by
+    prd.confirmed_by = confirmer
     prd.confirmed_at = utcnow_str()
     prd.updated_at = utcnow_str()
 
@@ -567,7 +622,7 @@ async def confirm_prd(
     if req_audience and prd.target_audience:
         req_audience.value = prd.target_audience
         req_audience.version += 1
-        req_audience.updated_by = req.confirmed_by
+        req_audience.updated_by = confirmer
         req_audience.updated_at = utcnow_str()
 
     project.context_version += 1
@@ -578,8 +633,9 @@ async def confirm_prd(
         id=f"dec_{uuid.uuid4().hex[:10]}",
         proposal_id=prd.id,
         decision="confirmed",
-        decided_by=req.confirmed_by,
-        note=req.note or f"Alex approved PRD v{prd.version} ({prd.title})",
+        decided_by=confirmer,
+        decided_by_user_id=confirmer,
+        note=req.note or f"{confirmer_label} approved PRD v{prd.version} ({prd.title})",
         created_at=utcnow_str(),
     )
     db.add(decision)
@@ -657,7 +713,7 @@ async def confirm_prd(
         base_artifact_version=project.artifact_version,
         base_section_versions={target_section: target_version},
         requires_decision=True,
-        assigned_decider_id="alex",
+        assigned_decider_id="alex" if ctx.is_demo else confirmer,
         status="pending_review",
         proposal_type="prototype_modification",
         source="staged_pipeline",
@@ -700,7 +756,7 @@ async def confirm_prd(
         project_id=project_id,
         workspace_id=project_id,
         actor_type="human",
-        actor_id=req.confirmed_by,
+        actor_id=confirmer,
         event_type="prd.confirmed",
         entity_type="prd",
         entity_id=prd.id,
@@ -708,10 +764,10 @@ async def confirm_prd(
         artifact_version=project.artifact_version,
         payload={
             "prd_id": prd.id,
-            "confirmed_by": req.confirmed_by,
+            "confirmed_by": confirmer,
             "proposal_id": pixel_proposal.id,
             "review_status": review_verdict["status"],
-            "summary": f"{req.confirmed_by.capitalize()} confirmed PRD. PIXEL generated implementation plan and proposal.",
+            "summary": f"{confirmer_label} confirmed PRD. PIXEL generated implementation plan and proposal.",
         },
         timestamp=now_ms,
         created_at=utcnow_str(),
@@ -728,7 +784,7 @@ async def confirm_prd(
 
     return {
         "status": "success",
-        "message": "PRD confirmed by Alex. PIXEL implementation plan and prototype proposal generated.",
+        "message": f"PRD confirmed by {confirmer_label}. PIXEL implementation plan and prototype proposal generated.",
         "prd_id": prd.id,
         "context_version": project.context_version,
         "implementation_plan": {
@@ -749,8 +805,9 @@ async def confirm_prd(
 
 
 @router.get("/plan/latest")
-async def get_latest_plan(project_id: str, db: Session = Depends(get_db)):
+async def get_latest_plan(project_id: str, request: Request, db: Session = Depends(get_db)):
     """Returns latest PIXEL implementation plan."""
+    require_project_access(request, project_id, db, permission="view")
     plan = (
         db.query(ImplementationPlanModel)
         .filter(ImplementationPlanModel.project_id == project_id)
@@ -779,8 +836,9 @@ async def get_latest_plan(project_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/workflow/stage")
-async def get_workflow_stage(project_id: str, db: Session = Depends(get_db)):
+async def get_workflow_stage(project_id: str, request: Request, db: Session = Depends(get_db)):
     """Returns the current product-development stage derived from persisted DB state."""
+    require_project_access(request, project_id, db, permission="view")
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")

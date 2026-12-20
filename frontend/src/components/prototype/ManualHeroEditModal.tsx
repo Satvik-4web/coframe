@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { X, Sparkles, AlertCircle } from 'lucide-react';
-import { editArtifactSection } from '../../lib/api';
+import { editArtifactSection ,
+  getActiveProjectId,
+} from '../../lib/api';
 
 interface ManualHeroEditModalProps {
   currentVersion: number;
@@ -34,7 +36,7 @@ export const ManualHeroEditModal: React.FC<ManualHeroEditModalProps> = ({
 
     try {
       await editArtifactSection(
-        'demo-ledgerflow',
+        getActiveProjectId(),
         'hero',
         currentVersion,
         {

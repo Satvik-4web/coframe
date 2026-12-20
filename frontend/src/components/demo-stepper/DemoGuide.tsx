@@ -16,6 +16,7 @@ import {
   editArtifactSection,
   restartAgent,
   triggerPolicyProposal,
+  getActiveProjectId,
 } from '../../lib/api';
 import { HumanIdentity, Proposal } from '../../types';
 
@@ -60,7 +61,7 @@ export const DemoGuide: React.FC<DemoGuideProps> = ({
       action: async () => {
         setLoadingStep(2);
         try {
-          await startCollaboration('demo-ledgerflow');
+          await startCollaboration(getActiveProjectId());
           onRefresh();
           onNavigateTab('proposals');
           onSetStep(3);
@@ -79,7 +80,7 @@ export const DemoGuide: React.FC<DemoGuideProps> = ({
         setLoadingStep(3);
         try {
           await updateRequirement(
-            'demo-ledgerflow',
+            getActiveProjectId(),
             'REQ_AUDIENCE',
             'Enterprise finance teams',
             'alex'
@@ -101,7 +102,7 @@ export const DemoGuide: React.FC<DemoGuideProps> = ({
         setLoadingStep(4);
         try {
           await editArtifactSection(
-            'demo-ledgerflow',
+            getActiveProjectId(),
             'hero',
             1,
             {
@@ -129,7 +130,7 @@ export const DemoGuide: React.FC<DemoGuideProps> = ({
       action: async () => {
         setLoadingStep(5);
         try {
-          await restartAgent('demo-ledgerflow', 'nova');
+          await restartAgent(getActiveProjectId(), 'nova');
           onRefresh();
           onNavigateTab('agents');
           onSetStep(6);
@@ -146,7 +147,7 @@ export const DemoGuide: React.FC<DemoGuideProps> = ({
       action: async () => {
         setLoadingStep(6);
         try {
-          await triggerPolicyProposal('demo-ledgerflow');
+          await triggerPolicyProposal(getActiveProjectId());
           onRefresh();
           onNavigateTab('proposals');
           onSetStep(7);

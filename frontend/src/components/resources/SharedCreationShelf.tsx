@@ -18,7 +18,9 @@ import {
   Code2,
 } from 'lucide-react';
 import { SharedResource, HumanIdentity } from '../../types';
-import { fetchResources, createResource } from '../../lib/api';
+import { fetchResources, createResource ,
+  getActiveProjectId,
+} from '../../lib/api';
 
 interface SharedCreationShelfProps {
   initialResources?: SharedResource[];
@@ -48,7 +50,7 @@ export const SharedCreationShelf: React.FC<SharedCreationShelfProps> = ({
   const loadResources = async () => {
     setLoading(true);
     try {
-      const data = await fetchResources('demo-ledgerflow', selectedType === 'all' ? undefined : selectedType);
+      const data = await fetchResources(getActiveProjectId(), selectedType === 'all' ? undefined : selectedType);
       setResources(data);
     } catch (err) {
       console.error('Failed to load resources:', err);
@@ -74,7 +76,7 @@ export const SharedCreationShelf: React.FC<SharedCreationShelfProps> = ({
         parsedData = { text: newContent };
       }
 
-      await createResource('demo-ledgerflow', {
+      await createResource(getActiveProjectId(), {
         resource_type: newType,
         title: newTitle,
         description: newDesc,

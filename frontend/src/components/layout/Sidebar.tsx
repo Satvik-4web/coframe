@@ -11,13 +11,19 @@ import {
   ChevronRight,
   Sparkles,
   ArrowUpRight,
+  FolderKanban,
+  FileCode2,
+  Users,
+  UserCog,
 } from 'lucide-react';
-import { HumanIdentity } from '../../types';
+import { HumanIdentity, ProjectInfo, TeamSummary } from '../../types';
 
 export type NavigationTab =
+  | 'dashboard'
   | 'chat'
   | 'overview'
   | 'preview'
+  | 'artifacts'
   | 'proposals'
   | 'agents'
   | 'activity'
@@ -25,6 +31,8 @@ export type NavigationTab =
   | 'resources'
   | 'governance'
   | 'github'
+  | 'team'
+  | 'account'
   | 'workspace'
   | 'canvas';
 
@@ -36,6 +44,9 @@ interface SidebarProps {
   pendingApprovalsCount?: number;
   identity: HumanIdentity;
   isMobileOpen?: boolean;
+  project?: ProjectInfo | null;
+  activeTeam?: TeamSummary | null;
+  isDemoMode?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -44,6 +55,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pendingProposalsCount,
   conflictedProposalsCount,
   isMobileOpen = false,
+  project,
+  activeTeam,
+  isDemoMode = false,
 }) => {
   const [isCollapsed, setIsCollapsed] = useState(false);
 
@@ -136,22 +150,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {!isCollapsed ? (
           <div className="px-3 mb-7">
             <button type="button"
-              onClick={() => onSelectTab('preview')}
+              onClick={() => onSelectTab(project ? 'preview' : 'dashboard')}
               className="w-full text-left p-4 rounded-2xl bg-gradient-to-br from-[#213854] to-[#1A2B42] hover:from-[#284466] hover:to-[#203652] border border-[#37506C] transition-colors duration-150 cursor-pointer group flex items-center justify-between shadow-[0_12px_28px_-18px_#000]"
-              title="Current project: LedgerFlow (click to open canvas)"
+              title={project ? `Current project: ${project.name}` : 'Select a project'}
             >
               <div className="min-w-0 pr-1.5">
                 <div className="flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                  <span className="text-[10px] font-bold uppercase tracking-[.14em] text-[#A7CFFF]">
-                    Current project
+                  <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse shrink-0" />
+                  <span className="text-[10px] font-bold uppercase tracking-[.14em] text-[#A7CFFF] truncate">
+                    {activeTeam ? activeTeam.name : 'Current project'}
                   </span>
                 </div>
                 <h3 className="text-sm font-semibold text-white truncate mt-2">
-                  LedgerFlow
+                  {project?.name || (isDemoMode ? 'LedgerFlow' : 'Select project')}
                 </h3>
                 <p className="text-[11px] text-[#9BAFC7] truncate mt-0.5">
-                  Open product canvas
+                  {project ? 'Open product canvas' : 'Open project dashboard'}
                 </p>
               </div>
               <div className="w-6 h-6 rounded-md bg-[#2A4360] flex items-center justify-center text-[#A8C7EB] group-hover:text-white transition shrink-0">
@@ -162,12 +176,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ) : (
           <div className="px-2 mb-3 flex justify-center">
             <button type="button"
-              onClick={() => onSelectTab('preview')}
+              onClick={() => onSelectTab(project ? 'preview' : 'dashboard')}
               className="w-9 h-9 rounded-lg bg-[#1C3049] border border-[#334B68] flex items-center justify-center relative cursor-pointer hover:bg-[#27415D] transition"
-              title="LedgerFlow (Spend Governance)"
+              title={project?.name || 'COFRAME Project'}
             >
-              <span className="text-[11px] font-bold text-white">LF</span>
-              <span className="w-2 h-2 rounded-full bg-emerald-400 absolute -top-0.5 -right-0.5 ring-2 ring-[#111B2A]" />
+              <span className="text-[11px] font-bold text-white">
+                {(project?.name || 'CF').slice(0, 2).toUpperCase()}
+              </span>
+              <span className="w-2 h-2 rounded-full bg-cyan-400 absolute -top-0.5 -right-0.5 ring-2 ring-[#111B2A]" />
             </button>
           </div>
         )}
@@ -240,6 +256,62 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             );
           })}
+        </div>
+
+        {/* ── SaaS Organization & Artifacts Shortcuts ─────────── */}
+        <div className="px-3 pt-2 pb-2 space-y-1 border-t border-[#25344A]">
+          {!isDemoMode && (
+            <>
+              <button
+                type="button"
+                onClick={() => onSelectTab('dashboard')}
+                className={`w-full flex items-center gap-3 rounded-xl px-3 py-2 text-xs transition cursor-pointer ${
+                  currentTab === 'dashboard'
+                    ? 'bg-cyan-500/15 text-cyan-200 font-semibold border border-cyan-500/30'
+                    : 'text-[#A7B7CB] hover:text-white hover:bg-white/[.055]'
+                }`}
+              >
+                <FolderKanban className="w-4 h-4 shrink-0" />
+                {!isCollapsed && <span>Projects</span>}
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectTab('artifacts')}
+                className={`w-full flex items-center gap-3 rounded-xl px-3 py-2 text-xs transition cursor-pointer ${
+                  currentTab === 'artifacts'
+                    ? 'bg-cyan-500/15 text-cyan-200 font-semibold border border-cyan-500/30'
+                    : 'text-[#A7B7CB] hover:text-white hover:bg-white/[.055]'
+                }`}
+              >
+                <FileCode2 className="w-4 h-4 shrink-0" />
+                {!isCollapsed && <span>Artifacts & Specs</span>}
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectTab('team')}
+                className={`w-full flex items-center gap-3 rounded-xl px-3 py-2 text-xs transition cursor-pointer ${
+                  currentTab === 'team'
+                    ? 'bg-cyan-500/15 text-cyan-200 font-semibold border border-cyan-500/30'
+                    : 'text-[#A7B7CB] hover:text-white hover:bg-white/[.055]'
+                }`}
+              >
+                <Users className="w-4 h-4 shrink-0" />
+                {!isCollapsed && <span>Team & Invites</span>}
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectTab('account')}
+                className={`w-full flex items-center gap-3 rounded-xl px-3 py-2 text-xs transition cursor-pointer ${
+                  currentTab === 'account'
+                    ? 'bg-cyan-500/15 text-cyan-200 font-semibold border border-cyan-500/30'
+                    : 'text-[#A7B7CB] hover:text-white hover:bg-white/[.055]'
+                }`}
+              >
+                <UserCog className="w-4 h-4 shrink-0" />
+                {!isCollapsed && <span>Account</span>}
+              </button>
+            </>
+          )}
         </div>
 
         {/* ── Footer / Collapse ───────────────────────────── */}

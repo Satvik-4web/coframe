@@ -16,7 +16,8 @@ import {
   Info,
 } from 'lucide-react';
 import { ApprovalRequest, HumanIdentity } from '../../types';
-import { resolveApproval } from '../../lib/api';
+import { resolveApproval, getActiveProjectId } from '../../lib/api';
+import { canPerformStrategicApproval } from '../../lib/permissions';
 
 interface ApprovalInboxProps {
   approvals: ApprovalRequest[];
@@ -35,7 +36,7 @@ export const ApprovalInbox: React.FC<ApprovalInboxProps> = ({
   const [resolutionNote, setResolutionNote] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const isAlex = identity === 'alex';
+  const isAlex = canPerformStrategicApproval(identity);
 
   const filteredApprovals = approvals.filter((appr) => {
     if (filter === 'pending') return appr.status === 'pending';
@@ -50,7 +51,7 @@ export const ApprovalInbox: React.FC<ApprovalInboxProps> = ({
     }
     setLoading(true);
     try {
-      await resolveApproval('demo-ledgerflow', approvalId, {
+      await resolveApproval(getActiveProjectId(), approvalId, {
         decision,
         decided_by: 'alex',
         note: resolutionNote.trim() || undefined,

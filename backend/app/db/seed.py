@@ -1,6 +1,6 @@
 import datetime
 
-from sqlalchemy import text
+from sqlalchemy import text, inspect
 
 from sqlalchemy.orm import Session
 
@@ -76,84 +76,79 @@ def init_db(target_engine=None):
     Base.metadata.create_all(bind=use_engine)
 
     try:
-
+        inspector = inspect(use_engine)
+        is_pg = use_engine.dialect.name == "postgresql"
         with use_engine.connect() as conn:
-
             columns_to_add = [
-
+                ("projects", "team_id", "VARCHAR(64)"),
+                ("projects", "slug", "VARCHAR(128)"),
+                ("projects", "description", "TEXT DEFAULT ''"),
+                ("projects", "problem_statement", "TEXT DEFAULT ''"),
+                ("projects", "target_users", "TEXT DEFAULT ''"),
+                ("projects", "product_goals", "JSONB DEFAULT '[]'" if is_pg else "JSON DEFAULT '[]'"),
+                ("projects", "project_type", "VARCHAR(64) DEFAULT 'saas_product'"),
+                ("projects", "template_key", "VARCHAR(64)"),
+                ("projects", "selected_agents", "JSONB DEFAULT '[\"nova\", \"pixel\"]'" if is_pg else "JSON DEFAULT '[\"nova\", \"pixel\"]'"),
+                ("projects", "approval_threshold_usd", "DOUBLE PRECISION DEFAULT 500.0" if is_pg else "FLOAT DEFAULT 500.0"),
+                ("projects", "status", "VARCHAR(32) DEFAULT 'active'"),
+                ("projects", "created_by", "VARCHAR(64)"),
+                ("projects", "archived_at", "VARCHAR(64)"),
+                ("project_members", "user_id", "VARCHAR(64)"),
+                ("project_members", "email", "VARCHAR(255)"),
+                ("project_members", "permission_role", "VARCHAR(32) DEFAULT 'member'"),
+                ("project_members", "joined_at", "VARCHAR(64)"),
                 ("requirements", "status", "VARCHAR(32) DEFAULT 'approved'"),
-
                 ("artifact_sections", "status", "VARCHAR(32) DEFAULT 'approved'"),
-
                 ("proposals", "prune_metadata", "JSON"),
-
                 ("proposals", "proposal_type", "VARCHAR(64) DEFAULT 'prototype_modification'"),
-
                 ("proposals", "created_by", "VARCHAR(64)"),
-
                 ("proposals", "author_type", "VARCHAR(32) DEFAULT 'agent'"),
-
                 ("proposals", "task_id", "VARCHAR(64)"),
-
                 ("proposals", "reviewed_by", "VARCHAR(64)"),
-
                 ("proposals", "review_outcome", "VARCHAR(32)"),
-
                 ("proposals", "review_findings", "JSON"),
-
                 ("proposals", "prd_data", "JSON"),
-
                 ("proposals", "implementation_data", "JSON"),
-
+                ("proposals", "title", "VARCHAR(255)"),
+                ("proposals", "rationale", "TEXT"),
+                ("proposals", "affected_artifacts", "JSON DEFAULT '[]'"),
+                ("proposals", "reviewed_by_user_id", "VARCHAR(64)"),
+                ("proposals", "decided_by_user_id", "VARCHAR(64)"),
+                ("proposals", "decided_at", "VARCHAR(64)"),
+                ("proposals", "version_tag", "VARCHAR(32)"),
+                ("decisions", "decided_by_user_id", "VARCHAR(64)"),
                 ("agent_runs", "prune_metadata", "JSON"),
-
                 ("agent_runs", "lifecycle_state", "VARCHAR(32) DEFAULT 'idle'"),
-
                 ("agent_runs", "last_heartbeat", "VARCHAR(64)"),
-
                 ("agent_runs", "current_task", "TEXT"),
-
                 ("agent_runs", "current_proposal_id", "VARCHAR(64)"),
-
                 ("agent_runs", "task_start_time", "VARCHAR(64)"),
-
                 ("agent_runs", "last_completed_task", "TEXT"),
-
                 ("agent_runs", "completed_work", "JSON DEFAULT '[]'"),
-
                 ("agent_runs", "pending_work", "JSON DEFAULT '[]'"),
-
                 ("agent_runs", "idempotency_key", "VARCHAR(64)"),
-
                 ("agent_runs", "last_processed_event_seq", "INTEGER DEFAULT 0"),
-
                 ("events", "workspace_id", "VARCHAR(64)"),
-
                 ("events", "entity_type", "VARCHAR(64)"),
-
                 ("events", "entity_id", "VARCHAR(64)"),
-
                 ("events", "correlation_id", "VARCHAR(64)"),
-
                 ("events", "causation_id", "VARCHAR(64)"),
-
                 ("events", "timestamp", "BIGINT"),
                 ("proposals", "nova_review", "JSON"),
-
             ]
-
+            existing_cols_cache = {}
             for table, col, col_type in columns_to_add:
-
-                cols = [r[1] for r in conn.execute(text(f"PRAGMA table_info({table})")).fetchall()]
-
-                if col not in cols:
-
-                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {col_type}"))
-
-                    conn.commit()
-
+                if table not in existing_cols_cache:
+                    try:
+                        existing_cols_cache[table] = {c["name"] for c in inspector.get_columns(table)}
+                    except Exception:
+                        existing_cols_cache[table] = set()
+                if col not in existing_cols_cache[table]:
+                    effective_type = "JSONB" if (is_pg and col_type == "JSON") else col_type
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {effective_type}"))
+                    existing_cols_cache[table].add(col)
+            conn.commit()
     except Exception:
-
         pass
 
 

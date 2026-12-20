@@ -2,7 +2,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from backend.app.api.auth import get_current_identity, verify_governance_authorization
+from backend.app.api.auth import get_current_identity, require_project_access, verify_governance_authorization
 from backend.app.db.database import get_db
 from backend.app.db.models import (
     ProposalModel,
@@ -14,6 +14,8 @@ from backend.app.db.models import (
     ArtifactSectionVersionModel,
     DelegationModel,
     ImplementationPlanModel,
+    ConversationModel,
+    ProjectContextModel,
     utcnow_str,
 )
 from backend.app.schemas.proposals import (
@@ -38,7 +40,8 @@ router = APIRouter(tags=["proposals"])
 
 
 @router.get("/projects/{project_id}/proposals")
-async def list_proposals(project_id: str, db: Session = Depends(get_db)):
+async def list_proposals(project_id: str, request: Request, db: Session = Depends(get_db)):
+    require_project_access(request, project_id, db, permission="view")
     props = (
         db.query(ProposalModel)
         .filter(ProposalModel.project_id == project_id)
@@ -49,7 +52,8 @@ async def list_proposals(project_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/projects/{project_id}/proposals/stats")
-async def get_proposal_stats(project_id: str, db: Session = Depends(get_db)):
+async def get_proposal_stats(project_id: str, request: Request, db: Session = Depends(get_db)):
+    require_project_access(request, project_id, db, permission="view")
     props = db.query(ProposalModel).filter(ProposalModel.project_id == project_id).all()
     sections = {
         s.section_key: s.version
@@ -134,7 +138,8 @@ async def get_proposal_stats(project_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/projects/{project_id}/proposals/{proposal_id}")
-async def get_proposal(project_id: str, proposal_id: str, db: Session = Depends(get_db)):
+async def get_proposal(project_id: str, proposal_id: str, request: Request, db: Session = Depends(get_db)):
+    require_project_access(request, project_id, db, permission="view")
     p = (
         db.query(ProposalModel)
         .filter(ProposalModel.id == proposal_id, ProposalModel.project_id == project_id)
@@ -160,8 +165,10 @@ async def get_proposal(project_id: str, proposal_id: str, db: Session = Depends(
 async def get_proposal_conflict_detail(
     project_id: str,
     proposal_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
+    require_project_access(request, project_id, db, permission="view")
     p = (
         db.query(ProposalModel)
         .filter(ProposalModel.id == proposal_id, ProposalModel.project_id == project_id)
@@ -263,18 +270,25 @@ async def get_proposal_conflict_detail(
 async def create_human_proposal(
     project_id: str,
     body: HumanProposalCreateRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
-    Creates an authoritative human contribution authored by Alex or Maya.
+    Creates an authoritative human contribution authored by an authorized project member.
     Strictly validates caller identity to prevent spoofing.
     """
-    author_clean = body.author.strip().lower()
-    if author_clean not in ("alex", "maya"):
-        raise HTTPException(
-            status_code=403,
-            detail=f"Unauthorized contributor '{body.author}'. Only registered project members ('alex', 'maya') can submit human contributions.",
-        )
+    ctx = require_project_access(
+        request, project_id, db, permission="proposal:create", fallback_demo_identity=body.author
+    )
+    if ctx.authenticated and not ctx.is_demo:
+        author_clean = ctx.user_id
+    else:
+        author_clean = body.author.strip().lower()
+        if author_clean not in ("alex", "maya"):
+            raise HTTPException(
+                status_code=403,
+                detail=f"Unauthorized contributor '{body.author}'. Only registered project members can submit human contributions.",
+            )
 
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
@@ -321,7 +335,7 @@ async def create_human_proposal(
         base_artifact_version=project.artifact_version,
         base_section_versions=base_sec_vers,
         requires_decision=bool(body.requires_decision),
-        assigned_decider_id=body.assigned_decider_id or "alex",
+        assigned_decider_id=body.assigned_decider_id or ("alex" if project_id == "demo-ledgerflow" else None),
         status="pending_review",
         proposal_type="human_contribution",
         source="human_entry",
@@ -375,13 +389,20 @@ async def approve_proposal(
     Step 6/7: Atomic apply-time validation and state update.
     Rechecks versions, stale events, and permissions in a database transaction.
     """
+    ctx = require_project_access(
+        request, project_id, db, permission="proposal:approve", fallback_demo_identity=body.decided_by
+    )
     caller = get_current_identity(request, db)
-    verified_decider = verify_governance_authorization(
-        caller=caller,
-        claimed_identity=body.decided_by,
-        action_type="proposal_decision",
-        db=db,
-        project_id=project_id,
+    verified_decider = (
+        ctx.user_id
+        if (ctx.authenticated and not ctx.is_demo)
+        else verify_governance_authorization(
+            caller=caller,
+            claimed_identity=body.decided_by,
+            action_type="proposal_decision",
+            db=db,
+            project_id=project_id,
+        )
     )
 
     try:
@@ -409,20 +430,31 @@ async def approve_proposal(
             project_id=project_id,
             stage="implementation_applied",
             active_pixel_proposal_id=approved_prop.id,
-            last_action_by=body.decided_by,
+            last_action_by=verified_decider,
         )
     except Exception as e:
         logger.warning(f"Could not update workflow stage for approved proposal: {e}")
 
     try:
         from backend.app.agents.chat_service import create_system_chat_notification
-        create_system_chat_notification(
-            db=db,
-            project_id=project_id,
-            conversation_id="conv_team_ledgerflow",
-            content=f"Human Decision: {body.decided_by.capitalize()} approved implementation '{approved_prop.summary}'. Canvas updated to v{approved_prop.base_artifact_version + 1}.",
-            related_proposal_id=approved_prop.id,
+        shared_conv = (
+            db.query(ConversationModel)
+            .filter(
+                ConversationModel.project_id == project_id,
+                ConversationModel.conversation_type == "team_shared",
+            )
+            .first()
         )
+        target_conv_id = shared_conv.id if shared_conv else ("conv_team_ledgerflow" if project_id == "demo-ledgerflow" else None)
+        if target_conv_id:
+            decider_label = ctx.display_name or verified_decider.capitalize()
+            create_system_chat_notification(
+                db=db,
+                project_id=project_id,
+                conversation_id=target_conv_id,
+                content=f"Human Decision: {decider_label} approved implementation '{approved_prop.summary}'. Canvas updated to v{approved_prop.base_artifact_version + 1}.",
+                related_proposal_id=approved_prop.id,
+            )
     except Exception:
         pass
 
@@ -440,6 +472,7 @@ async def confirm_proposal_requirements(
     project_id: str,
     proposal_id: str,
     body: ConfirmRequirementsRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
@@ -448,11 +481,18 @@ async def confirm_proposal_requirements(
     Updates requirement state without modifying canonical prototype sections.
     Automatically delegates confirmed requirements to PIXEL for autonomous engineering implementation.
     """
-    if body.confirmed_by.lower() not in ("alex", "maya"):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid decider identity '{body.confirmed_by}'. Only 'alex' or 'maya' may confirm requirements.",
-        )
+    ctx = require_project_access(
+        request, project_id, db, permission="proposal:approve_high_impact", fallback_demo_identity=body.confirmed_by
+    )
+    if ctx.authenticated and not ctx.is_demo:
+        confirmer = ctx.user_id
+    else:
+        confirmer = body.confirmed_by.lower()
+        if confirmer not in ("alex", "maya"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid decider identity '{body.confirmed_by}'. Only 'alex' or 'maya' may confirm requirements.",
+            )
 
     p = (
         db.query(ProposalModel)
@@ -480,7 +520,7 @@ async def confirm_proposal_requirements(
             db=db,
             project_id=project_id,
             prd_proposal_id=p.id,
-            confirmed_by=body.confirmed_by,
+            confirmed_by=confirmer,
         )
         resp = serialize_proposal_for_api(p)
         resp["delegation"] = delegation_res.get("delegation")
@@ -509,11 +549,13 @@ async def confirm_proposal_requirements(
         raise HTTPException(status_code=404, detail="Project not found")
 
     p.status = "approved"
+    p.decided_by_user_id = confirmer
+    p.decided_at = utcnow_str()
     p.updated_at = utcnow_str()
 
     if p.prd_data and isinstance(p.prd_data, dict):
         p.prd_data["status"] = "confirmed"
-        p.prd_data["confirmed_by"] = body.confirmed_by.lower()
+        p.prd_data["confirmed_by"] = confirmer
         p.prd_data["confirmed_at"] = utcnow_str()
         from sqlalchemy.orm.attributes import flag_modified
         flag_modified(p, "prd_data")
@@ -535,18 +577,32 @@ async def confirm_proposal_requirements(
             if req_aud:
                 req_aud.value = aud_val
                 req_aud.version += 1
-                req_aud.updated_by = body.confirmed_by.lower()
+                req_aud.updated_by = confirmer
                 req_aud.updated_at = utcnow_str()
 
     decision = DecisionModel(
         id=f"dec_{uuid.uuid4().hex[:10]}",
         proposal_id=p.id,
         decision="confirmed",
-        decided_by=body.confirmed_by,
+        decided_by=confirmer,
+        decided_by_user_id=confirmer,
         note=body.note or f"Confirmed requirements for '{p.summary}'",
         created_at=utcnow_str(),
     )
     db.add(decision)
+
+    pctx = db.query(ProjectContextModel).filter(ProjectContextModel.project_id == project_id).first()
+    if pctx:
+        decs = list(pctx.confirmed_decisions or [])
+        decs.append({
+            "proposal_id": p.id,
+            "summary": p.summary,
+            "decided_by": confirmer,
+            "decision": "confirmed",
+            "decided_at": utcnow_str(),
+        })
+        pctx.confirmed_decisions = decs[-30:]
+        pctx.updated_at = utcnow_str()
 
     project.context_version += 1
     project.updated_at = utcnow_str()
@@ -558,13 +614,13 @@ async def confirm_proposal_requirements(
         db=db,
         project_id=project_id,
         actor_type="human",
-        actor_id=body.confirmed_by,
+        actor_id=confirmer,
         event_type="PROPOSAL_REQUIREMENTS_CONFIRMED",
         context_version=project.context_version,
         artifact_version=project.artifact_version,
         payload={
             "proposal_id": p.id,
-            "confirmed_by": body.confirmed_by,
+            "confirmed_by": confirmer,
             "summary": p.summary,
         },
     )
@@ -572,7 +628,7 @@ async def confirm_proposal_requirements(
     await ws_manager.broadcast(project_id, {
         "type": "PROPOSAL_APPROVED",
         "proposal_id": p.id,
-        "decided_by": body.confirmed_by,
+        "decided_by": confirmer,
     })
 
     # Automatically delegate confirmed PRD to PIXEL
@@ -581,7 +637,7 @@ async def confirm_proposal_requirements(
         db=db,
         project_id=project_id,
         prd_proposal_id=p.id,
-        confirmed_by=body.confirmed_by,
+        confirmed_by=confirmer,
     )
 
     resp = serialize_proposal_for_api(p)
@@ -600,13 +656,20 @@ async def reject_proposal(
     db: Session = Depends(get_db),
 ):
     """Preserves proposal, records decision and reason."""
+    ctx = require_project_access(
+        request, project_id, db, permission="proposal:approve", fallback_demo_identity=body.decided_by
+    )
     caller = get_current_identity(request, db)
-    verified_decider = verify_governance_authorization(
-        caller=caller,
-        claimed_identity=body.decided_by,
-        action_type="proposal_decision",
-        db=db,
-        project_id=project_id,
+    verified_decider = (
+        ctx.user_id
+        if (ctx.authenticated and not ctx.is_demo)
+        else verify_governance_authorization(
+            caller=caller,
+            claimed_identity=body.decided_by,
+            action_type="proposal_decision",
+            db=db,
+            project_id=project_id,
+        )
     )
 
     p = (
@@ -628,37 +691,60 @@ async def reject_proposal(
     if not p:
         raise HTTPException(status_code=404, detail="Proposal not found")
 
-    if p.requires_decision and p.assigned_decider_id:
-        if body.decided_by.lower() != p.assigned_decider_id.lower():
-            raise HTTPException(
-                status_code=403,
-                detail=f"Permission denied: High-impact decision must be made by {p.assigned_decider_id.upper()}.",
-            )
+    if p.requires_decision:
+        if ctx.is_demo:
+            if p.assigned_decider_id and verified_decider.lower() != p.assigned_decider_id.lower():
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Permission denied: High-impact decision must be made by {p.assigned_decider_id.upper()}.",
+                )
+        elif ctx.role not in ("owner", "admin"):
+            if not p.assigned_decider_id or ctx.user_id != p.assigned_decider_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Permission denied: High-impact decisions require team owner or admin approval.",
+                )
 
     p.status = "rejected"
+    p.decided_by_user_id = verified_decider
+    p.decided_at = utcnow_str()
     p.updated_at = utcnow_str()
 
     decision = DecisionModel(
         proposal_id=p.id,
         decision="rejected",
-        decided_by=body.decided_by,
-        note=body.reason or f"Rejected by {body.decided_by.capitalize()}",
+        decided_by=verified_decider,
+        decided_by_user_id=verified_decider,
+        note=body.reason or f"Rejected by {ctx.display_name or verified_decider.capitalize()}",
         created_at=utcnow_str(),
     )
     db.add(decision)
+
+    pctx = db.query(ProjectContextModel).filter(ProjectContextModel.project_id == project_id).first()
+    if pctx:
+        rejs = list(pctx.rejected_decisions or [])
+        rejs.append({
+            "proposal_id": p.id,
+            "summary": p.summary,
+            "decided_by": verified_decider,
+            "reason": body.reason,
+            "decided_at": utcnow_str(),
+        })
+        pctx.rejected_decisions = rejs[-30:]
+        pctx.updated_at = utcnow_str()
 
     log_event(
         db=db,
         project_id=project_id,
         actor_type="human",
-        actor_id=body.decided_by,
+        actor_id=verified_decider,
         event_type="PROPOSAL_REJECTED",
         payload={
             "proposal_id": p.id,
             "agent_id": p.agent_id,
             "created_by": p.created_by or p.agent_id,
             "author_type": p.author_type,
-            "decided_by": body.decided_by,
+            "decided_by": verified_decider,
             "reason": body.reason,
         },
     )
@@ -667,7 +753,7 @@ async def reject_proposal(
     await ws_manager.broadcast(project_id, {
         "type": "PROPOSAL_REJECTED",
         "proposal_id": p.id,
-        "decided_by": body.decided_by,
+        "decided_by": verified_decider,
     })
 
     return {"status": "success", "message": f"Proposal {proposal_id} rejected."}
@@ -685,13 +771,20 @@ async def redirect_proposal(
     Step 6 Redirect: Human enters required instruction note.
     Originating agent (NOVA or PIXEL) receives note + fresh Context Pack and produces a new linked proposal.
     """
+    ctx = require_project_access(
+        request, project_id, db, permission="proposal:approve", fallback_demo_identity=body.decided_by
+    )
     caller = get_current_identity(request, db)
-    verified_decider = verify_governance_authorization(
-        caller=caller,
-        claimed_identity=body.decided_by,
-        action_type="proposal_decision",
-        db=db,
-        project_id=project_id,
+    verified_decider = (
+        ctx.user_id
+        if (ctx.authenticated and not ctx.is_demo)
+        else verify_governance_authorization(
+            caller=caller,
+            claimed_identity=body.decided_by,
+            action_type="proposal_decision",
+            db=db,
+            project_id=project_id,
+        )
     )
 
     p = (
@@ -713,12 +806,19 @@ async def redirect_proposal(
     if not p:
         raise HTTPException(status_code=404, detail="Proposal not found")
 
-    if p.requires_decision and p.assigned_decider_id:
-        if body.decided_by.lower() != p.assigned_decider_id.lower():
-            raise HTTPException(
-                status_code=403,
-                detail=f"Permission denied: Redirect on this high-impact proposal must be authorized by {p.assigned_decider_id.upper()}.",
-            )
+    if p.requires_decision:
+        if ctx.is_demo:
+            if p.assigned_decider_id and verified_decider.lower() != p.assigned_decider_id.lower():
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Permission denied: Redirect on this high-impact proposal must be authorized by {p.assigned_decider_id.upper()}.",
+                )
+        elif ctx.role not in ("owner", "admin"):
+            if not p.assigned_decider_id or ctx.user_id != p.assigned_decider_id:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Permission denied: Redirect on high-impact proposals requires team owner or admin approval.",
+                )
 
     if p.agent_id == "pixel":
         new_proposal = await redirect_pixel_proposal(
@@ -726,7 +826,7 @@ async def redirect_proposal(
             project_id=project_id,
             original_proposal_id=proposal_id,
             human_instruction=body.instruction,
-            decided_by=body.decided_by,
+            decided_by=verified_decider,
         )
     elif p.agent_id == "nova":
         new_proposal = await redirect_nova_proposal(
@@ -734,7 +834,7 @@ async def redirect_proposal(
             project_id=project_id,
             original_proposal_id=proposal_id,
             human_instruction=body.instruction,
-            decided_by=body.decided_by,
+            decided_by=verified_decider,
         )
     else:
         raise HTTPException(
@@ -765,13 +865,20 @@ async def reconcile_proposal(
     request: Request,
     db: Session = Depends(get_db),
 ):
+    ctx = require_project_access(
+        request, project_id, db, permission="agent:run", fallback_demo_identity=body.requested_by
+    )
     caller = get_current_identity(request, db)
-    verified_requester = verify_governance_authorization(
-        caller=caller,
-        claimed_identity=body.requested_by,
-        action_type="proposal_reconcile",
-        db=db,
-        project_id=project_id,
+    verified_requester = (
+        ctx.user_id
+        if (ctx.authenticated and not ctx.is_demo)
+        else verify_governance_authorization(
+            caller=caller,
+            claimed_identity=body.requested_by,
+            action_type="proposal_reconcile",
+            db=db,
+            project_id=project_id,
+        )
     )
     """
     Step 4 Case A Reconcile: Human reconciles a stale or conflicted proposal.
@@ -836,6 +943,7 @@ async def resolve_proposal_conflict(
     project_id: str,
     proposal_id: str,
     body: ConflictResolutionRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
@@ -844,7 +952,11 @@ async def resolve_proposal_conflict(
     2. 'keep_human': Preserves human canonical changes and dismisses/supersedes the conflicted proposal.
     3. 'custom_merge': Authoritative custom resolution providing merged section changes.
     """
-    if body.decided_by.lower() not in ("alex", "maya"):
+    ctx = require_project_access(
+        request, project_id, db, permission="proposal:approve", fallback_demo_identity=body.decided_by
+    )
+    decider = ctx.user_id if (ctx.authenticated and not ctx.is_demo) else body.decided_by.lower()
+    if ctx.is_demo and decider not in ("alex", "maya"):
         raise HTTPException(
             status_code=400,
             detail=f"Invalid decider identity '{body.decided_by}'. Must be 'alex' or 'maya'.",
@@ -876,7 +988,7 @@ async def resolve_proposal_conflict(
             db=db,
             project_id=project_id,
             original_proposal_id=proposal_id,
-            requested_by=body.decided_by,
+            requested_by=decider,
         )
         await ws_manager.broadcast(project_id, {
             "type": "PROPOSAL_RECONCILED",
@@ -894,13 +1006,17 @@ async def resolve_proposal_conflict(
 
     elif mode == "keep_human":
         p.status = "superseded"
+        p.decided_by_user_id = decider
+        p.decided_at = utcnow_str()
         p.updated_at = utcnow_str()
-        reason = body.note or f"Preserved human canonical changes; dismissed conflicted proposal per {body.decided_by.capitalize()}."
+        decider_label = ctx.display_name or decider.capitalize()
+        reason = body.note or f"Preserved human canonical changes; dismissed conflicted proposal per {decider_label}."
         decision = DecisionModel(
             id=f"dec_{uuid.uuid4().hex[:10]}",
             proposal_id=p.id,
             decision="superseded",
-            decided_by=body.decided_by,
+            decided_by=decider,
+            decided_by_user_id=decider,
             note=reason,
             created_at=utcnow_str(),
         )
@@ -911,11 +1027,11 @@ async def resolve_proposal_conflict(
             db=db,
             project_id=project_id,
             actor_type="human",
-            actor_id=body.decided_by,
+            actor_id=decider,
             event_type="PROPOSAL_CONFLICT_DISMISSED",
             payload={
                 "proposal_id": p.id,
-                "decided_by": body.decided_by,
+                "decided_by": decider,
                 "reason": reason,
             },
         )
@@ -923,7 +1039,7 @@ async def resolve_proposal_conflict(
         await ws_manager.broadcast(project_id, {
             "type": "PROPOSAL_SUPERSEDED",
             "proposal_id": p.id,
-            "decided_by": body.decided_by,
+            "decided_by": decider,
         })
 
         return {
@@ -947,15 +1063,16 @@ async def resolve_proposal_conflict(
         )
         curr_ver = curr_sec.version if curr_sec else 1
         new_prop_id = f"prop_merged_{uuid.uuid4().hex[:8]}"
+        decider_label = ctx.display_name or decider.capitalize()
         merged_prop = ProposalModel(
             id=new_prop_id,
             project_id=project_id,
             agent_id="pixel",
-            created_by=body.decided_by,
+            created_by=decider,
             author_type="human",
             task_id=p.task_id or f"task_merge_{uuid.uuid4().hex[:6]}",
             supersedes_proposal_id=p.id,
-            summary=f"Custom Merged Resolution by {body.decided_by.capitalize()}: {p.summary}",
+            summary=f"Custom Merged Resolution by {decider_label}: {p.summary}",
             reasoning=body.note or f"Manually resolved conflict with live canonical v{curr_ver}.",
             affected_requirements=p.affected_requirements or [],
             target_sections=p.target_sections or [sec_key],
@@ -995,6 +1112,7 @@ async def resolve_proposal_conflict(
 async def reverify_proposal(
     project_id: str,
     proposal_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
@@ -1002,6 +1120,7 @@ async def reverify_proposal(
     NOVA independently evaluates the proposal against current requirements,
     detecting missed dependencies and assessing impact.
     """
+    require_project_access(request, project_id, db, permission="agent:run")
     p = (
         db.query(ProposalModel)
         .filter(ProposalModel.id == proposal_id, ProposalModel.project_id == project_id)

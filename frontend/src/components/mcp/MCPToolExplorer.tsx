@@ -14,7 +14,9 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { MCPToolManifest, HumanIdentity } from '../../types';
-import { fetchMCPTools, callMCPTool } from '../../lib/api';
+import { fetchMCPTools, callMCPTool ,
+  getActiveProjectId,
+} from '../../lib/api';
 
 interface MCPToolExplorerProps {
   identity: HumanIdentity;
@@ -52,7 +54,7 @@ export const MCPToolExplorer: React.FC<MCPToolExplorerProps> = ({ identity, onNa
 
   const initDefaultPayload = (tool: MCPToolManifest) => {
     const defaultArgs: Record<string, any> = {
-      project_id: 'demo-ledgerflow',
+      project_id: getActiveProjectId(),
     };
     if (tool.name === 'create_proposal') {
       defaultArgs.agent_id = 'pixel';

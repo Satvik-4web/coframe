@@ -12,7 +12,9 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { Proposal, ArtifactSection, HumanIdentity, ProposalConflictDetail } from '../../types';
-import { fetchProposalConflictDetail, resolveProposalConflict } from '../../lib/api';
+import { fetchProposalConflictDetail, resolveProposalConflict ,
+  getActiveProjectId,
+} from '../../lib/api';
 
 interface ConflictCompareModalProps {
   proposal: Proposal;
@@ -45,7 +47,7 @@ export const ConflictCompareModal: React.FC<ConflictCompareModalProps> = ({
     async function loadConflict() {
       try {
         setIsLoading(true);
-        const data = await fetchProposalConflictDetail('demo-ledgerflow', proposal.proposal_id);
+        const data = await fetchProposalConflictDetail(getActiveProjectId(), proposal.proposal_id);
         if (isMounted) {
           setConflictDetail(data);
         }
@@ -81,7 +83,7 @@ export const ConflictCompareModal: React.FC<ConflictCompareModalProps> = ({
     setErrorMsg(null);
     try {
       await resolveProposalConflict(
-        'demo-ledgerflow',
+        getActiveProjectId(),
         proposal.proposal_id,
         'reconcile_pixel',
         identity || 'alex'
@@ -100,7 +102,7 @@ export const ConflictCompareModal: React.FC<ConflictCompareModalProps> = ({
     setErrorMsg(null);
     try {
       await resolveProposalConflict(
-        'demo-ledgerflow',
+        getActiveProjectId(),
         proposal.proposal_id,
         'keep_human',
         identity || 'alex',

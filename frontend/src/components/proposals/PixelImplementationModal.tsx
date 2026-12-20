@@ -26,6 +26,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { Proposal, HumanIdentity } from '../../types';
+import { canPerformStrategicApproval } from '../../lib/permissions';
 
 interface PixelImplementationModalProps {
   proposal: Proposal;
@@ -68,7 +69,7 @@ export const PixelImplementationModal: React.FC<PixelImplementationModalProps> =
   const isApproved = proposal.status === 'approved';
   const isConflict = proposal.status === 'conflict' || Boolean(proposal.is_conflicted);
   const isPending = proposal.status === 'pending_review' || isConflict;
-  const isCurrentAlex = identity === 'alex';
+  const isCurrentAlex = canPerformStrategicApproval(identity);
   const isRestrictedByAlex = proposal.requires_decision && !isCurrentAlex;
 
   const handleApprove = async () => {

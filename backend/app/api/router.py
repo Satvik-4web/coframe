@@ -1,5 +1,8 @@
 from fastapi import APIRouter
 from backend.app.api.routes import (
+    auth,
+    teams,
+    projects,
     demo,
     requirements,
     artifact,
@@ -21,6 +24,9 @@ from backend.app.api.routes import (
 
 base_router = APIRouter()
 
+base_router.include_router(auth.router)
+base_router.include_router(teams.router)
+base_router.include_router(projects.router)
 base_router.include_router(demo.router)
 base_router.include_router(requirements.router)
 base_router.include_router(artifact.router)

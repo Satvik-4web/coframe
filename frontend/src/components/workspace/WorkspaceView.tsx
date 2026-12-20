@@ -5,7 +5,8 @@ import {
   Sparkles, Users, WandSparkles,
 } from 'lucide-react';
 import { FullProjectState, HumanIdentity, ImplementationPlan, PRD, WorkflowStageInfo } from '../../types';
-import { fetchLatestPRD, fetchLatestPlan, fetchWorkflowStage } from '../../lib/api';
+import { fetchLatestPRD, fetchLatestPlan, fetchWorkflowStage, getActiveProjectId } from '../../lib/api';
+import { canPerformStrategicApproval, getDisplayUserName } from '../../lib/permissions';
 import { ProductPromptModal } from './ProductPromptModal';
 import { PRDReviewModal } from './PRDReviewModal';
 import { ImplementationPlanCard } from './ImplementationPlanCard';
@@ -35,9 +36,9 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ state, identity, o
   const loadWorkflowData = async () => {
     const requestId = ++workflowRequestId.current;
     const [prdRes, planRes, stageRes] = await Promise.all([
-      fetchLatestPRD('demo-ledgerflow').catch(() => ({ prd: null })),
-      fetchLatestPlan('demo-ledgerflow').catch(() => ({ plan: null })),
-      fetchWorkflowStage('demo-ledgerflow').catch(() => ({ stage: null })),
+      fetchLatestPRD(getActiveProjectId()).catch(() => ({ prd: null })),
+      fetchLatestPlan(getActiveProjectId()).catch(() => ({ plan: null })),
+      fetchWorkflowStage(getActiveProjectId()).catch(() => ({ stage: null })),
     ]);
     if (requestId !== workflowRequestId.current) return;
     setActivePRD(prdRes.prd ?? null);
@@ -73,7 +74,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ state, identity, o
   ];
   const displayStage = stageNames[stageInfo?.current_stage || ''] || stageInfo?.stage_label || 'In progress';
   const recentEvents = state.events.slice(0, 4);
-  const humanName = identity === 'alex' ? 'Alex' : 'Maya';
+  const humanName = getDisplayUserName(identity);
+  const canStartBrief = canPerformStrategicApproval(identity, state.project.caller_role);
 
   return (
     <div className="coframe-dashboard mx-auto max-w-[1400px] space-y-7 pb-12">
@@ -85,18 +87,18 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ state, identity, o
           <div className="max-w-2xl">
             <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[.07] px-3 py-1.5 text-[11px] font-semibold tracking-[.13em] text-slate-200 uppercase backdrop-blur-md">
               <span className="h-1.5 w-1.5 rounded-full bg-sky-300 shadow-[0_0_12px_#7DD3FC]" />
-              LedgerFlow workspace <span className="text-white/30">/</span> {displayStage}
+              {state.project.name} workspace <span className="text-white/30">/</span> {displayStage}
             </div>
             <p className="mb-2 text-sm font-medium text-slate-300">Welcome back, {humanName}</p>
             <h1 className="max-w-[650px] text-[clamp(2.2rem,4.2vw,4rem)] font-semibold leading-[1.08] tracking-[-.05em]">
               Make progress.<br /><span className="text-[#93C5FD]">Keep the context.</span>
             </h1>
             <p className="mt-5 max-w-xl text-sm leading-6 text-slate-300 sm:text-base">
-              Ideas, agent work, and human decisions in one place. Pick up where the team left off.
+              {state.project.description || 'Ideas, agent work, and human decisions in one place. Pick up where the team left off.'}
             </p>
             <div className="mt-8 flex flex-wrap gap-3">
-              <button type="button" onClick={() => setShowPromptModal(true)} disabled={identity !== 'alex'}
-                title={identity !== 'alex' ? 'Alex starts product briefs in this demo' : 'Create a product brief'}
+              <button type="button" onClick={() => setShowPromptModal(true)} disabled={!canStartBrief}
+                title={!canStartBrief ? 'Team owner/admin role required to start a strategic brief' : 'Create a product brief'}
                 className="inline-flex items-center gap-2 rounded-xl bg-[#3B82F6] px-5 py-3 text-sm font-bold text-white shadow-[0_8px_26px_-10px_#3B82F6] transition hover:-translate-y-0.5 hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:opacity-50">
                 <Plus className="h-4 w-4" /> New product brief
               </button>

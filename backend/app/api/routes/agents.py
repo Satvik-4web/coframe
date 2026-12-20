@@ -1,6 +1,7 @@
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from backend.app.api.auth import require_project_access
 
 from sqlalchemy.orm import Session
 
@@ -39,7 +40,8 @@ router = APIRouter(tags=["agents"])
 
 @router.post("/projects/{project_id}/agents/start")
 
-async def start_collaboration(project_id: str, db: Session = Depends(get_db)):
+async def start_collaboration(project_id: str, request: Request, db: Session = Depends(get_db)):
+    require_project_access(request, project_id, db, permission="agent:run")
 
     """
 
@@ -127,7 +129,8 @@ async def start_collaboration(project_id: str, db: Session = Depends(get_db)):
 
 @router.post("/projects/{project_id}/agents/{agent_id}/restart")
 
-async def restart_agent(project_id: str, agent_id: str, db: Session = Depends(get_db)):
+async def restart_agent(project_id: str, agent_id: str, request: Request, db: Session = Depends(get_db)):
+    require_project_access(request, project_id, db, permission="agent:run")
 
     """
 
@@ -143,9 +146,7 @@ async def restart_agent(project_id: str, agent_id: str, db: Session = Depends(ge
 
         raise HTTPException(status_code=400, detail="Agent ID must be 'nova' or 'pixel'")
 
-
-
-        await ws_manager.set_agent_status(project_id, agent_id, "recovering", "Rebuilding Context Pack from persisted project state")
+    await ws_manager.set_agent_status(project_id, agent_id, "recovering", "Rebuilding Context Pack from persisted project state")
     new_run, recovery_data = await restart_agent_and_recover(db, project_id, agent_id)
     await ws_manager.set_agent_status(project_id, agent_id, "idle", "Context restored from checkpoint; standby")
 
@@ -183,7 +184,8 @@ async def restart_agent(project_id: str, agent_id: str, db: Session = Depends(ge
 
 @router.get("/projects/{project_id}/agents")
 
-async def list_agent_runs(project_id: str, db: Session = Depends(get_db)):
+async def list_agent_runs(project_id: str, request: Request, db: Session = Depends(get_db)):
+    require_project_access(request, project_id, db, permission="view")
 
     runs = (
 
@@ -233,6 +235,7 @@ async def list_agent_runs(project_id: str, db: Session = Depends(get_db)):
 async def get_agent_context_pack(
     project_id: str,
     agent_id: str,
+    request: Request,
     run_id: Optional[str] = None,
     db: Session = Depends(get_db),
 ):
@@ -240,6 +243,7 @@ async def get_agent_context_pack(
     Exposes the exact Context Pack for the readable Context Inspector.
     Supports querying a specific run_id or defaults to the latest run.
     """
+    require_project_access(request, project_id, db, permission="view")
     query = db.query(AgentRunModel).filter(
         AgentRunModel.project_id == project_id,
         AgentRunModel.agent_id == agent_id,
@@ -288,6 +292,7 @@ class ResumeAgentRequest(BaseModel):
 async def rebuild_context_endpoint(
     project_id: str,
     agent_id: str,
+    request: Request,
     body: Optional[RebuildContextRequest] = None,
     db: Session = Depends(get_db),
 ):
@@ -296,6 +301,7 @@ async def rebuild_context_endpoint(
     without executing or resuming the agent. Preserves historical Context Packs and persists
     a RecoveryRecordModel for audit and inspection.
     """
+    require_project_access(request, project_id, db, permission="agent:run")
     if agent_id not in ("nova", "pixel"):
         raise HTTPException(status_code=400, detail="Agent ID must be 'nova' or 'pixel'")
 
@@ -322,6 +328,7 @@ async def rebuild_context_endpoint(
 async def resume_agent_endpoint(
     project_id: str,
     agent_id: str,
+    request: Request,
     body: Optional[ResumeAgentRequest] = None,
     db: Session = Depends(get_db),
 ):
@@ -331,6 +338,7 @@ async def resume_agent_endpoint(
     and returns real execution outcomes. If no interrupted task exists, clearly
     reports that there is nothing to resume.
     """
+    require_project_access(request, project_id, db, permission="agent:run")
     if agent_id not in ("nova", "pixel"):
         raise HTTPException(status_code=400, detail="Agent ID must be 'nova' or 'pixel'")
 
@@ -372,12 +380,14 @@ async def resume_agent_endpoint(
 async def list_agent_runs_for_agent(
     project_id: str,
     agent_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
     Lists historical and current runs specifically for the selected agent.
     Provides checkpoint status, step metrics, and timestamps.
     """
+    require_project_access(request, project_id, db, permission="view")
     if agent_id not in ("nova", "pixel"):
         raise HTTPException(status_code=400, detail="Agent ID must be 'nova' or 'pixel'")
 
@@ -414,12 +424,14 @@ async def get_specific_run_context_pack(
     project_id: str,
     agent_id: str,
     run_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
     Operation A: Inspects the exact persisted Context Pack used by a particular historical
     or current agent run. Never rebuilds or overwrites it.
     """
+    require_project_access(request, project_id, db, permission="view")
     run = (
         db.query(AgentRunModel)
         .filter(
@@ -460,12 +472,14 @@ async def get_specific_run_context_pack(
 async def get_recovery_history(
     project_id: str,
     agent_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
     Returns the persisted recovery history for the selected agent.
     Shows previous attempts, diffs, validation outcomes, and resulting run IDs.
     """
+    require_project_access(request, project_id, db, permission="view")
     if agent_id not in ("nova", "pixel"):
         raise HTTPException(status_code=400, detail="Agent ID must be 'nova' or 'pixel'")
 
@@ -502,12 +516,14 @@ async def get_recovery_history(
 async def get_interrupted_task_status(
     project_id: str,
     agent_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
     Checks whether an actual interrupted, unfinished, or pending task exists for this agent.
     Used by frontend to determine whether 'Resume Agent' action is enabled.
     """
+    require_project_access(request, project_id, db, permission="view")
     if agent_id not in ("nova", "pixel"):
         raise HTTPException(status_code=400, detail="Agent ID must be 'nova' or 'pixel'")
 
@@ -525,7 +541,8 @@ async def get_interrupted_task_status(
 
 @router.post("/projects/{project_id}/agents/propose-policy")
 
-async def trigger_high_impact_proposal(project_id: str, db: Session = Depends(get_db)):
+async def trigger_high_impact_proposal(project_id: str, request: Request, db: Session = Depends(get_db)):
+    require_project_access(request, project_id, db, permission="agent:run")
 
     """
 
@@ -569,7 +586,8 @@ async def trigger_high_impact_proposal(project_id: str, db: Session = Depends(ge
 
 @router.get("/projects/{project_id}/agents/telemetry")
 
-async def get_agent_telemetry(project_id: str):
+async def get_agent_telemetry(project_id: str, request: Request, db: Session = Depends(get_db)):
+    require_project_access(request, project_id, db, permission="view")
 
     """
 
@@ -607,6 +625,8 @@ async def execute_tool_endpoint(
 
     arguments: dict,
 
+    request: Request,
+
     db: Session = Depends(get_db),
 
 ):
@@ -616,6 +636,8 @@ async def execute_tool_endpoint(
     Executes a structured tool call strictly within the agent's permission boundaries.
 
     """
+
+    require_project_access(request, project_id, db, permission="agent:run")
 
     from backend.app.agents.tools import execute_agent_tool
 
@@ -673,6 +695,8 @@ async def retrieve_context_adhoc(
 
     body: ContextRetrieveRequest,
 
+    request: Request,
+
     db: Session = Depends(get_db),
 
 ):
@@ -684,6 +708,8 @@ async def retrieve_context_adhoc(
     to test and observe what context NOVA or PIXEL receives for any given task.
 
     """
+
+    require_project_access(request, project_id, db, permission="view")
 
     pack = build_context_pack(
 

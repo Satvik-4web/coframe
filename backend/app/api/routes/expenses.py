@@ -1,11 +1,12 @@
 import uuid
 import re
 from typing import Optional, List, Dict, Any, Literal
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
+from backend.app.api.auth import require_project_access
 from backend.app.db.database import get_db
 from backend.app.db.models import (
     ExpenseModel,
@@ -38,7 +39,7 @@ class ExpenseDecisionRequest(BaseModel):
 
 
 def get_approval_threshold(db: Session, project_id: str) -> float:
-    """Reads configured approval threshold from approval_queue section, defaulting to $500."""
+    """Reads configured approval threshold from approval_queue section or project settings, defaulting to $500."""
     queue_sec = (
         db.query(ArtifactSectionModel)
         .filter(
@@ -48,7 +49,9 @@ def get_approval_threshold(db: Session, project_id: str) -> float:
         .first()
     )
     if queue_sec and isinstance(queue_sec.data, dict):
-        threshold = queue_sec.data.get("auto_approval_limit") or queue_sec.data.get("threshold")
+        threshold = queue_sec.data.get("auto_approval_limit")
+        if threshold is None:
+            threshold = queue_sec.data.get("threshold")
         if threshold is not None:
             try:
                 if isinstance(threshold, str):
@@ -60,6 +63,9 @@ def get_approval_threshold(db: Session, project_id: str) -> float:
                     return value
             except (ValueError, TypeError):
                 pass
+    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+    if project and getattr(project, "approval_threshold_usd", None):
+        return float(project.approval_threshold_usd)
     return DEFAULT_APPROVAL_THRESHOLD_USD
 
 
@@ -94,23 +100,28 @@ def compute_expense_metrics(db: Session, project_id: str) -> Dict[str, Any]:
 async def submit_expense(
     project_id: str,
     body: SubmitExpenseRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
-    Submits a new employee expense into LedgerFlow.
+    Submits a new employee expense.
     Validates fields, determines whether approval threshold is exceeded,
     persists in database, and broadcasts event.
     """
+    ctx = require_project_access(
+        request, project_id, db, permission="expense:submit", fallback_demo_identity=body.submitted_by
+    )
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
+    submitter = ctx.user_id if (ctx.authenticated and not ctx.is_demo) else body.submitted_by.lower()
     threshold = get_approval_threshold(db, project_id)
     threshold_exceeded = body.amount > threshold
 
     expense = ExpenseModel(
         project_id=project_id,
-        submitted_by=body.submitted_by.lower(),
+        submitted_by=submitter,
         amount=round(body.amount, 2),
         currency=body.currency.upper(),
         category=body.category,
@@ -129,7 +140,7 @@ async def submit_expense(
         db=db,
         project_id=project_id,
         actor_type="human",
-        actor_id=body.submitted_by.lower(),
+        actor_id=submitter,
         event_type="expense.submitted",
         context_version=project.context_version,
         artifact_version=project.artifact_version,
@@ -175,11 +186,13 @@ async def submit_expense(
 @router.get("")
 def list_expenses(
     project_id: str,
+    request: Request,
     status: Optional[str] = Query(None, description="Filter by status (pending_approval, approved, rejected)"),
     category: Optional[str] = Query(None, description="Filter by category"),
     db: Session = Depends(get_db),
 ):
     """Lists expenses for the workspace with optional filters."""
+    require_project_access(request, project_id, db, permission="view")
     query = db.query(ExpenseModel).filter(ExpenseModel.project_id == project_id)
     if status:
         query = query.filter(ExpenseModel.status == status)
@@ -220,17 +233,23 @@ async def decide_expense(
     project_id: str,
     expense_id: str,
     body: ExpenseDecisionRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """
     Approves or rejects a submitted expense.
     Enforces permissions:
-      If amount > threshold ($500), ONLY Alex can approve/reject.
-      Maya cannot approve high-threshold expenses.
+      If amount > threshold, requires Owner/Admin (or Alex in local demo).
     """
-    decider = body.decided_by.lower()
-    if decider not in ("alex", "maya"):
-        raise HTTPException(status_code=400, detail="Invalid decider identity. Must be 'alex' or 'maya'.")
+    ctx = require_project_access(
+        request, project_id, db, permission="expense:approve", fallback_demo_identity=body.decided_by
+    )
+    if ctx.authenticated and not ctx.is_demo:
+        decider = ctx.user_id
+    else:
+        decider = body.decided_by.lower()
+        if decider not in ("alex", "maya"):
+            raise HTTPException(status_code=400, detail="Invalid decider identity. Must be 'alex' or 'maya'.")
 
     decision = body.decision.lower()
     if decision not in ("approved", "rejected"):
@@ -248,11 +267,18 @@ async def decide_expense(
         raise HTTPException(status_code=400, detail=f"Expense is already {expense.status}")
 
     # Enforce threshold policy permission
-    if expense.threshold_exceeded and decider != "alex":
-        raise HTTPException(
-            status_code=403,
-            detail="Approval policy restriction: this expense requires Alex's approval.",
-        )
+    if expense.threshold_exceeded:
+        if ctx.authenticated and not ctx.is_demo:
+            if ctx.role not in ("owner", "admin"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Approval policy restriction: high-threshold expenses require Owner or Admin approval.",
+                )
+        elif decider != "alex":
+            raise HTTPException(
+                status_code=403,
+                detail="Approval policy restriction: high-threshold expenses require Alex's approval.",
+            )
 
     project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
 
@@ -306,6 +332,7 @@ async def decide_expense(
 
 
 @router.get("/metrics")
-def get_metrics(project_id: str, db: Session = Depends(get_db)):
+def get_metrics(project_id: str, request: Request, db: Session = Depends(get_db)):
     """Returns live computed financial dashboard metrics."""
+    require_project_access(request, project_id, db, permission="view")
     return compute_expense_metrics(db, project_id)

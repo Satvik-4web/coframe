@@ -26,6 +26,8 @@ from sqlalchemy import (
 
     Float,
 
+    UniqueConstraint,
+
 )
 
 from backend.app.db.database import Base
@@ -42,6 +44,101 @@ def utcnow_str():
 
 
 
+class UserProfileModel(Base):
+
+    __tablename__ = "user_profiles"
+
+    id = Column(String(64), primary_key=True, index=True)  # Matches Supabase auth.users.id
+
+    email = Column(String(255), unique=True, index=True, nullable=False)
+
+    full_name = Column(String(128), nullable=False, default="")
+
+    display_name = Column(String(64), nullable=False, default="")
+
+    avatar_url = Column(String(512), nullable=True)
+
+    job_title = Column(String(128), nullable=True)
+
+    onboarding_completed = Column(Boolean, default=False, nullable=False)
+
+    preferences = Column(JSON, default=dict, nullable=False)
+
+    created_at = Column(String(64), default=utcnow_str, nullable=False)
+
+    updated_at = Column(String(64), default=utcnow_str, nullable=False)
+
+
+class TeamModel(Base):
+
+    __tablename__ = "teams"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"team_{uuid.uuid4().hex[:10]}")
+
+    name = Column(String(128), nullable=False)
+
+    slug = Column(String(128), unique=True, index=True, nullable=False)
+
+    description = Column(Text, default="", nullable=False)
+
+    created_by = Column(String(64), ForeignKey("user_profiles.id"), nullable=False, index=True)
+
+    settings = Column(JSON, default=dict, nullable=False)
+
+    created_at = Column(String(64), default=utcnow_str, nullable=False)
+
+    updated_at = Column(String(64), default=utcnow_str, nullable=False)
+
+    archived_at = Column(String(64), nullable=True)
+
+
+class TeamMembershipModel(Base):
+
+    __tablename__ = "team_memberships"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"tm_{uuid.uuid4().hex[:10]}")
+
+    team_id = Column(String(64), ForeignKey("teams.id"), index=True, nullable=False)
+
+    user_id = Column(String(64), ForeignKey("user_profiles.id"), index=True, nullable=False)
+
+    role = Column(String(32), default="member", nullable=False)  # "owner", "admin", "member", "viewer"
+
+    joined_at = Column(String(64), default=utcnow_str, nullable=False)
+
+    updated_at = Column(String(64), default=utcnow_str, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("team_id", "user_id", name="uq_team_membership_team_user"),
+        Index("idx_tm_team_role", "team_id", "role"),
+    )
+
+
+class TeamInvitationModel(Base):
+
+    __tablename__ = "team_invitations"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"inv_{uuid.uuid4().hex[:10]}")
+
+    team_id = Column(String(64), ForeignKey("teams.id"), index=True, nullable=False)
+
+    email = Column(String(255), index=True, nullable=False)
+
+    role = Column(String(32), default="member", nullable=False)  # "admin", "member", "viewer"
+
+    token = Column(String(128), unique=True, index=True, nullable=False)
+
+    invited_by = Column(String(64), ForeignKey("user_profiles.id"), nullable=False)
+
+    status = Column(String(32), default="pending", index=True, nullable=False)  # "pending", "accepted", "declined", "revoked", "expired"
+
+    expires_at = Column(String(64), nullable=False)
+
+    responded_at = Column(String(64), nullable=True)
+
+    created_at = Column(String(64), default=utcnow_str, nullable=False)
+
+
 class ProjectModel(Base):
 
     __tablename__ = "projects"
@@ -50,7 +147,31 @@ class ProjectModel(Base):
 
     id = Column(String(64), primary_key=True, index=True)
 
+    team_id = Column(String(64), ForeignKey("teams.id"), index=True, nullable=True)
+
     name = Column(String(255), nullable=False)
+
+    slug = Column(String(128), nullable=True, index=True)
+
+    description = Column(Text, default="", nullable=False)
+
+    problem_statement = Column(Text, default="", nullable=False)
+
+    target_users = Column(Text, default="", nullable=False)
+
+    product_goals = Column(JSON, default=list, nullable=False)
+
+    project_type = Column(String(64), default="saas_product", nullable=False)
+
+    template_key = Column(String(64), nullable=True)
+
+    selected_agents = Column(JSON, default=lambda: ["nova", "pixel"], nullable=False)
+
+    approval_threshold_usd = Column(Float, default=500.0, nullable=False)
+
+    status = Column(String(32), default="active", index=True, nullable=False)  # "active", "archived"
+
+    created_by = Column(String(64), nullable=True)
 
     context_version = Column(Integer, default=1, nullable=False)
 
@@ -59,6 +180,8 @@ class ProjectModel(Base):
     created_at = Column(String(64), default=utcnow_str, nullable=False)
 
     updated_at = Column(String(64), default=utcnow_str, nullable=False)
+
+    archived_at = Column(String(64), nullable=True)
 
 
 
@@ -74,13 +197,21 @@ class ProjectMemberModel(Base):
 
     project_id = Column(String(64), ForeignKey("projects.id"), index=True, nullable=False)
 
-    identity_key = Column(String(32), nullable=False)  # "alex" or "maya"
+    user_id = Column(String(64), ForeignKey("user_profiles.id"), index=True, nullable=True)
 
-    display_name = Column(String(64), nullable=False)  # "Alex", "Maya"
+    identity_key = Column(String(64), nullable=False)  # "alex", "maya", or user_id
 
-    role = Column(String(64), nullable=False)          # "founder", "designer"
+    display_name = Column(String(128), nullable=False)
+
+    email = Column(String(255), nullable=True)
+
+    role = Column(String(64), nullable=False)          # display role or "founder", "designer"
+
+    permission_role = Column(String(32), default="member", nullable=False)  # "owner", "admin", "member", "viewer"
 
     member_type = Column(String(32), default="human", nullable=False)
+
+    joined_at = Column(String(64), default=utcnow_str, nullable=False)
 
 
 
@@ -422,9 +553,15 @@ class ProposalModel(Base):
 
     summary = Column(Text, nullable=False)
 
+    title = Column(String(255), nullable=True)
+
     reasoning = Column(Text, nullable=False)
 
+    rationale = Column(Text, nullable=True)
+
     affected_requirements = Column(JSON, default=list, nullable=False)
+
+    affected_artifacts = Column(JSON, default=list, nullable=False)
 
     target_sections = Column(JSON, default=list, nullable=False)
 
@@ -438,7 +575,7 @@ class ProposalModel(Base):
 
     requires_decision = Column(Boolean, default=False, nullable=False)
 
-    assigned_decider_id = Column(String(32), nullable=True)  # "alex"
+    assigned_decider_id = Column(String(64), nullable=True)  # "alex" or user_id/role
 
     status = Column(String(32), default="pending_review", index=True, nullable=False)
 
@@ -447,6 +584,14 @@ class ProposalModel(Base):
     conflict_reason = Column(Text, nullable=True)
 
     proposal_type = Column(String(64), default="prototype_modification", nullable=False)
+
+    reviewed_by_user_id = Column(String(64), nullable=True)
+
+    decided_by_user_id = Column(String(64), nullable=True)
+
+    decided_at = Column(String(64), nullable=True)
+
+    version_tag = Column(String(32), nullable=True)
 
     source = Column(String(32), default="live_llm", nullable=False)
 
@@ -488,7 +633,9 @@ class DecisionModel(Base):
 
     decision = Column(String(32), nullable=False)  # "approved", "rejected", "redirected", "reconciled"
 
-    decided_by = Column(String(32), nullable=False)  # "alex", "maya"
+    decided_by = Column(String(64), nullable=False)  # "alex", "maya", or user_id
+
+    decided_by_user_id = Column(String(64), nullable=True)
 
     note = Column(Text, nullable=True)
 
@@ -574,13 +721,13 @@ class ApprovalRequestModel(Base):
 
     expected_impact = Column(String(64), default="high", nullable=False)  # "low", "medium", "high", "critical"
 
-    assigned_decider_id = Column(String(32), default="alex", nullable=False)  # "alex"
+    assigned_decider_id = Column(String(64), default="alex", nullable=False)  # "alex" or user_id
 
     proposal_id = Column(String(64), ForeignKey("proposals.id"), nullable=True)
 
     status = Column(String(32), default="pending", index=True, nullable=False)  # "pending", "approved", "rejected", "redirected", "clarification_requested"
 
-    resolved_by = Column(String(32), nullable=True)
+    resolved_by = Column(String(64), nullable=True)
 
     resolution_note = Column(Text, nullable=True)
 
@@ -854,7 +1001,7 @@ class ExpenseModel(Base):
 
     threshold_exceeded = Column(Boolean, default=False, nullable=False)
 
-    decided_by = Column(String(32), nullable=True)           # "alex", "maya"
+    decided_by = Column(String(64), nullable=True)           # "alex", "maya", or user_id
 
     decision_reason = Column(Text, nullable=True)
 
@@ -920,7 +1067,7 @@ class PRDModel(Base):
 
     status = Column(String(32), default="awaiting_confirmation", nullable=False)  # "draft", "awaiting_confirmation", "confirmed"
 
-    confirmed_by = Column(String(32), nullable=True)  # "alex"
+    confirmed_by = Column(String(64), nullable=True)  # "alex" or user_id
 
     confirmed_at = Column(String(64), nullable=True)
 
@@ -1220,4 +1367,103 @@ class PixelBuildSessionModel(Base):
     __table_args__ = (
         Index("idx_pixel_build_proj_created", "project_id", "created_at"),
         Index("idx_pixel_build_plan", "project_id", "plan_id"),
+    )
+
+
+class AgentConfigurationModel(Base):
+    __tablename__ = "agent_configurations"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"acfg_{uuid.uuid4().hex[:10]}")
+    project_id = Column(String(64), ForeignKey("projects.id"), index=True, nullable=False)
+    agent_id = Column(String(32), nullable=False)  # "nova", "pixel"
+    enabled = Column(Boolean, default=True, nullable=False)
+    display_name = Column(String(64), nullable=False)
+    role_title = Column(String(128), nullable=False)
+    persona_prompt = Column(Text, default="", nullable=False)
+    model_override = Column(String(128), nullable=True)
+    temperature = Column(Float, default=0.2, nullable=False)
+    auto_propose = Column(Boolean, default=True, nullable=False)
+    updated_by = Column(String(64), default="system", nullable=False)
+    updated_at = Column(String(64), default=utcnow_str, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "agent_id", name="uq_agent_cfg_proj_agent"),
+    )
+
+
+class ProjectContextModel(Base):
+    __tablename__ = "project_contexts"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"pctx_{uuid.uuid4().hex[:10]}")
+    project_id = Column(String(64), ForeignKey("projects.id"), unique=True, index=True, nullable=False)
+    product_summary = Column(Text, default="", nullable=False)
+    confirmed_decisions = Column(JSON, default=list, nullable=False)
+    rejected_decisions = Column(JSON, default=list, nullable=False)
+    pending_questions = Column(JSON, default=list, nullable=False)
+    conversation_summary = Column(Text, default="", nullable=False)
+    last_summarized_msg_id = Column(String(64), nullable=True)
+    updated_at = Column(String(64), default=utcnow_str, nullable=False)
+
+
+class ArtifactModel(Base):
+    __tablename__ = "artifacts"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"art_{uuid.uuid4().hex[:10]}")
+    project_id = Column(String(64), ForeignKey("projects.id"), index=True, nullable=False)
+    artifact_type = Column(String(64), index=True, nullable=False)  # prd, spec, user_stories, design_description, code, ui_prototype, product_plan
+    title = Column(String(255), nullable=False)
+    slug = Column(String(128), index=True, nullable=False)
+    format = Column(String(32), default="markdown", nullable=False)  # markdown, json, tsx, html
+    content = Column(Text, default="", nullable=False)
+    structured_data = Column(JSON, default=dict, nullable=False)
+    current_version = Column(Integer, default=1, nullable=False)
+    status = Column(String(32), default="active", nullable=False)  # active, draft, archived
+    created_by = Column(String(64), default="system", nullable=False)
+    updated_by = Column(String(64), default="system", nullable=False)
+    created_at = Column(String(64), default=utcnow_str, nullable=False)
+    updated_at = Column(String(64), default=utcnow_str, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "slug", name="uq_artifact_proj_slug"),
+        Index("idx_artifact_proj_type", "project_id", "artifact_type"),
+    )
+
+
+class ArtifactVersionModel(Base):
+    __tablename__ = "artifact_versions"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"artv_{uuid.uuid4().hex[:10]}")
+    artifact_id = Column(String(64), ForeignKey("artifacts.id"), index=True, nullable=False)
+    project_id = Column(String(64), ForeignKey("projects.id"), index=True, nullable=False)
+    version = Column(Integer, nullable=False)
+    content = Column(Text, default="", nullable=False)
+    structured_data = Column(JSON, default=dict, nullable=False)
+    change_summary = Column(Text, default="", nullable=False)
+    source_proposal_id = Column(String(64), nullable=True)
+    created_by = Column(String(64), default="system", nullable=False)
+    created_at = Column(String(64), default=utcnow_str, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("artifact_id", "version", name="uq_artifact_ver"),
+        Index("idx_artv_proj", "project_id", "artifact_id"),
+    )
+
+
+class NotificationModel(Base):
+    __tablename__ = "notifications"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"notif_{uuid.uuid4().hex[:10]}")
+    user_id = Column(String(64), ForeignKey("user_profiles.id"), index=True, nullable=False)
+    team_id = Column(String(64), nullable=True, index=True)
+    project_id = Column(String(64), nullable=True, index=True)
+    notification_type = Column(String(64), nullable=False)
+    title = Column(String(255), nullable=False)
+    body = Column(Text, default="", nullable=False)
+    link_tab = Column(String(64), nullable=True)
+    entity_id = Column(String(64), nullable=True)
+    is_read = Column(Boolean, default=False, index=True, nullable=False)
+    created_at = Column(String(64), default=utcnow_str, nullable=False)
+
+    __table_args__ = (
+        Index("idx_notif_user_read", "user_id", "is_read"),
     )

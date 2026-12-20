@@ -247,6 +247,89 @@ def _should_create_proposal(user_message: str, raw_output: dict, agent_id: str) 
     )
 
 
+def _summarize_conversation_if_needed(db: Session, project_id: str, conversation_id: str) -> None:
+    """Keeps long conversations bounded by distilling older turns into ProjectContextModel.conversation_summary."""
+    try:
+        from backend.app.db.models import ProjectContextModel
+        total = db.query(ChatMessageModel).filter(ChatMessageModel.conversation_id == conversation_id).count()
+        if total <= 20:
+            return
+        older_msgs = (
+            db.query(ChatMessageModel)
+            .filter(ChatMessageModel.conversation_id == conversation_id)
+            .order_by(ChatMessageModel.created_at.asc())
+            .limit(max(0, total - 12))
+            .all()
+        )
+        highlights: List[str] = []
+        for msg in older_msgs[-15:]:
+            snippet = (msg.message_content or "").replace("\n", " ").strip()[:140]
+            if snippet:
+                highlights.append(f"- {msg.sender_id}: {snippet}")
+        summary_text = "Earlier conversation summary:\n" + "\n".join(highlights)
+        pctx = db.query(ProjectContextModel).filter(ProjectContextModel.project_id == project_id).first()
+        if not pctx:
+            pctx = ProjectContextModel(project_id=project_id, conversation_summary=summary_text)
+            db.add(pctx)
+        else:
+            pctx.conversation_summary = summary_text
+            pctx.updated_at = utcnow_str()
+        db.commit()
+    except Exception:
+        pass
+
+
+def _get_project_agent_runtime(
+    db: Session,
+    project_id: str,
+    agent_id: str,
+):
+    """Loads project metadata, shared memory, and per-project AgentConfigurationModel overrides."""
+    from backend.app.db.models import AgentConfigurationModel, ProjectContextModel
+
+    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+    cfg = (
+        db.query(AgentConfigurationModel)
+        .filter(
+            AgentConfigurationModel.project_id == project_id,
+            AgentConfigurationModel.agent_id == agent_id,
+        )
+        .first()
+    )
+    pctx = db.query(ProjectContextModel).filter(ProjectContextModel.project_id == project_id).first()
+
+    if project_id == "demo-ledgerflow" or not project:
+        base_prompt = NOVA_CHAT_SYSTEM_PROMPT if agent_id == "nova" else PIXEL_CHAT_SYSTEM_PROMPT
+    else:
+        role_desc = (
+            "Principal AI Product Strategist (clarify ideas, prioritize features, surface missing requirements, write structured PRDs and proposals)"
+            if agent_id == "nova"
+            else "Principal AI Prototype Engineer (translate approved requirements into UI specs, code, artifact updates, and implementation proposals)"
+        )
+        confirmed = json.dumps((pctx.confirmed_decisions or [])[-6:], indent=2) if pctx and pctx.confirmed_decisions else "[]"
+        rejected = json.dumps((pctx.rejected_decisions or [])[-6:], indent=2) if pctx and pctx.rejected_decisions else "[]"
+        convo_sum = pctx.conversation_summary if (pctx and pctx.conversation_summary) else "No earlier summary yet."
+        base_prompt = (
+            f"You are {agent_id.upper()}, the {role_desc} at COFRAME collaborating on the project '{project.name}'.\n"
+            f"Project Description: {project.description or 'N/A'}\n"
+            f"Problem Statement: {getattr(project, 'problem_statement', None) or 'N/A'}\n"
+            f"Target Users: {getattr(project, 'target_users', None) or 'N/A'}\n"
+            f"Product Goals: {getattr(project, 'product_goals', None) or 'N/A'}\n\n"
+            f"Approved Decisions (authoritative):\n{confirmed}\n\n"
+            f"Rejected Decisions (do NOT re-propose without explicit user override):\n{rejected}\n\n"
+            f"Conversation Memory:\n{convo_sum}\n\n"
+            f"IMPORTANT: Respond ONLY with valid JSON. Include keys: 'message' (markdown string), "
+            f"'proposal_intent' (boolean), and if proposing changes include 'proposal_summary', "
+            f"'target_sections', 'affected_requirements', and ('prd_data' for NOVA or 'operations' for PIXEL). "
+            f"Ground every answer strictly in '{project.name}', NOT unrelated templates."
+        )
+
+    if cfg and cfg.persona_prompt and cfg.persona_prompt.strip():
+        base_prompt += f"\n\nTeam Custom Instructions for {agent_id.upper()}:\n{cfg.persona_prompt.strip()}"
+
+    return project, cfg, pctx, base_prompt
+
+
 async def dispatch_chat_message(
     db: Session,
     project_id: str,
@@ -258,7 +341,7 @@ async def dispatch_chat_message(
 ) -> Tuple[ChatMessageModel, List[ChatMessageModel]]:
     """
     Main dispatch service:
-    1. Validates sender authorization (Alex or Maya).
+    1. Validates sender authorization (Alex/Maya in demo, or authenticated project collaborator).
     2. Persists human message in database.
     3. Broadcasts message over WebSocket.
     4. Routes to NOVA, PIXEL, or Team Orchestration based on recipient or mention.
@@ -266,7 +349,22 @@ async def dispatch_chat_message(
     """
     sender_clean = sender_id.strip().lower()
     if sender_clean not in ("alex", "maya"):
-        raise ValueError(f"Unauthorized sender '{sender_id}'. Only 'alex' or 'maya' may send messages.")
+        from backend.app.db.models import UserProfileModel, ProjectMemberModel
+        known_profile = db.query(UserProfileModel).filter(UserProfileModel.id == sender_id).first()
+        known_member = (
+            db.query(ProjectMemberModel)
+            .filter(
+                ProjectMemberModel.project_id == project_id,
+                ProjectMemberModel.user_id == sender_id,
+            )
+            .first()
+        )
+        if not known_profile and not known_member:
+            raise ValueError(f"Unauthorized sender '{sender_id}'.")
+        sender_clean = sender_id.strip()
+
+    project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+    proj_title = project.name if project else "COFRAME Project"
 
     conversation = db.query(ConversationModel).filter(
         ConversationModel.id == conversation_id,
@@ -281,7 +379,7 @@ async def dispatch_chat_message(
             conversation = ConversationModel(
                 id=conversation_id,
                 project_id=project_id,
-                title="LedgerFlow · Shared Team Conversation",
+                title=f"{proj_title} · Shared Team Conversation",
                 conversation_type="team_shared",
                 created_by=sender_clean,
             )
@@ -312,8 +410,10 @@ async def dispatch_chat_message(
     await ws_manager.broadcast(project_id, {
         "type": "CHAT_MESSAGE_CREATED",
         "conversation_id": conversation.id,
-        "message": serialize_chat_message(human_msg),
+        "message": serialize_chat_message(human_msg, db=db),
     })
+
+    _summarize_conversation_if_needed(db, project_id, conversation.id)
 
     # 2. Agent Dispatch with intelligent recipient detection
     agent_responses: List[ChatMessageModel] = []
@@ -353,6 +453,30 @@ async def handle_nova_chat(
     user_message: str,
 ) -> Optional[ChatMessageModel]:
     """Executes NOVA conversational logic, maintaining multi-turn context and run lifecycle."""
+    project, agent_cfg, _pctx, system_prompt = _get_project_agent_runtime(db, project_id, "nova")
+    if agent_cfg and not agent_cfg.enabled:
+        paused_msg = ChatMessageModel(
+            id=f"msg_nova_{uuid.uuid4().hex[:8]}",
+            conversation_id=conversation_id,
+            sender_id="nova",
+            sender_type="agent",
+            recipient_id=user_id,
+            recipient_type="human",
+            message_content="NOVA is currently paused for this project. Enable NOVA in Agent Settings to resume responses.",
+            message_type="agent_message",
+            status="delivered",
+            created_at=utcnow_str(),
+        )
+        db.add(paused_msg)
+        db.commit()
+        db.refresh(paused_msg)
+        await ws_manager.broadcast(project_id, {
+            "type": "CHAT_MESSAGE_CREATED",
+            "conversation_id": conversation_id,
+            "message": serialize_chat_message(paused_msg, db=db),
+        })
+        return paused_msg
+
     user_prompt, valid_req_keys, section_keys = _build_multi_turn_context(
         db=db,
         project_id=project_id,
@@ -381,10 +505,10 @@ async def handle_nova_chat(
     is_simulated = False
     try:
         res = await call_llm_json(
-            system_prompt=NOVA_CHAT_SYSTEM_PROMPT,
+            system_prompt=system_prompt,
             user_prompt=user_prompt,
             timeout=25.0,
-            model=get_effective_model("nova"),
+            model=(agent_cfg.model_override if agent_cfg and agent_cfg.model_override else get_effective_model("nova")),
             agent_id="nova",
             tools=get_agent_tools("nova"),
         )
@@ -394,7 +518,7 @@ async def handle_nova_chat(
         source = "cached_fallback"
         is_simulated = True
         requirements = db.query(RequirementModel).filter(RequirementModel.project_id == project_id).all()
-        raw_output = _generate_nova_chat_fallback(user_message, requirements)
+        raw_output = _generate_nova_chat_fallback(user_message, requirements, project=project)
 
     message_text = raw_output.get("message") or "I have reviewed your strategic prompt."
     related_proposal_id = None
@@ -447,7 +571,8 @@ async def handle_nova_chat(
                 prd_data=raw_output.get("prd_data") if isinstance(raw_output, dict) else None,
             )
             related_proposal_id = prop.id
-            message_text += f"\n\n**Actionable Proposal Created:** I've submitted a formal requirements proposal for review: [View PRD Proposal #{prop.id[-6:]}](/proposals). Requirements are awaiting Alex's confirmation before PIXEL begins implementation."
+            confirm_target = "Alex's confirmation" if project_id == "demo-ledgerflow" else "team owner confirmation"
+            message_text += f"\n\n**Actionable Proposal Created:** I've submitted a formal requirements proposal for review: [View PRD Proposal #{prop.id[-6:]}](/proposals). Requirements are awaiting {confirm_target} before PIXEL begins implementation."
             run.status = "waiting_for_review"
             run.lifecycle_state = "completed"
             run.completed_at = utcnow_str()
@@ -517,7 +642,7 @@ async def handle_nova_chat(
     await ws_manager.broadcast(project_id, {
         "type": "CHAT_MESSAGE_CREATED",
         "conversation_id": conversation_id,
-        "message": serialize_chat_message(agent_msg),
+        "message": serialize_chat_message(agent_msg, db=db),
     })
 
     return agent_msg
@@ -531,6 +656,30 @@ async def handle_pixel_chat(
     user_message: str,
 ) -> Optional[ChatMessageModel]:
     """Executes PIXEL implementation assistant, maintaining multi-turn context and run lifecycle."""
+    project, agent_cfg, _pctx, system_prompt = _get_project_agent_runtime(db, project_id, "pixel")
+    if agent_cfg and not agent_cfg.enabled:
+        paused_msg = ChatMessageModel(
+            id=f"msg_pixel_{uuid.uuid4().hex[:8]}",
+            conversation_id=conversation_id,
+            sender_id="pixel",
+            sender_type="agent",
+            recipient_id=user_id,
+            recipient_type="human",
+            message_content="PIXEL is currently paused for this project. Enable PIXEL in Agent Settings to resume implementation assistance.",
+            message_type="agent_message",
+            status="delivered",
+            created_at=utcnow_str(),
+        )
+        db.add(paused_msg)
+        db.commit()
+        db.refresh(paused_msg)
+        await ws_manager.broadcast(project_id, {
+            "type": "CHAT_MESSAGE_CREATED",
+            "conversation_id": conversation_id,
+            "message": serialize_chat_message(paused_msg, db=db),
+        })
+        return paused_msg
+
     user_prompt, valid_req_keys, section_keys = _build_multi_turn_context(
         db=db,
         project_id=project_id,
@@ -559,10 +708,10 @@ async def handle_pixel_chat(
     is_simulated = False
     try:
         res = await call_llm_json(
-            system_prompt=PIXEL_CHAT_SYSTEM_PROMPT,
+            system_prompt=system_prompt,
             user_prompt=user_prompt,
             timeout=25.0,
-            model=get_effective_model("pixel"),
+            model=(agent_cfg.model_override if agent_cfg and agent_cfg.model_override else get_effective_model("pixel")),
             agent_id="pixel",
             tools=get_agent_tools("pixel"),
         )
@@ -572,9 +721,10 @@ async def handle_pixel_chat(
         source = "cached_fallback"
         is_simulated = True
         sections = db.query(ArtifactSectionModel).filter(ArtifactSectionModel.project_id == project_id).all()
-        raw_output = _generate_pixel_chat_fallback(user_message, sections)
+        raw_output = _generate_pixel_chat_fallback(user_message, sections, project=project)
 
-    message_text = raw_output.get("message") or "I have analyzed the LedgerFlow prototype architecture."
+    proj_name = project.name if project else "project"
+    message_text = raw_output.get("message") or f"I have analyzed the {proj_name} prototype architecture."
     related_proposal_id = None
 
     should_propose = _should_create_proposal(user_message, raw_output, "pixel")
@@ -902,10 +1052,12 @@ def create_system_chat_notification(
         ).first()
 
     if not conversation:
+        project = db.query(ProjectModel).filter(ProjectModel.id == project_id).first()
+        proj_title = project.name if project else "Workspace"
         conversation = ConversationModel(
-            id=conversation_id or "conv_team_ledgerflow",
+            id=conversation_id or f"conv_team_{project_id}",
             project_id=project_id,
-            title="LedgerFlow · Shared Team Conversation",
+            title=f"{proj_title} · Shared Team Conversation",
             conversation_type="team_shared",
             created_by="system",
         )
@@ -932,7 +1084,11 @@ def create_system_chat_notification(
     return msg
 
 
-def serialize_chat_message(m: ChatMessageModel, proposal: Optional[ProposalModel] = None) -> Dict[str, Any]:
+def serialize_chat_message(
+    m: ChatMessageModel,
+    proposal: Optional[ProposalModel] = None,
+    db: Optional[Session] = None,
+) -> Dict[str, Any]:
     """Formats chat message for API/WebSocket client consumers."""
     sender_name = m.sender_id.upper() if m.sender_type == "agent" else m.sender_id.capitalize()
     sender_role = (
@@ -942,6 +1098,12 @@ def serialize_chat_message(m: ChatMessageModel, proposal: Optional[ProposalModel
         else "Product Designer" if m.sender_id == "maya"
         else "System Event"
     )
+    if db and m.sender_type == "human" and m.sender_id not in ("alex", "maya"):
+        from backend.app.db.models import UserProfileModel
+        profile = db.query(UserProfileModel).filter(UserProfileModel.id == m.sender_id).first()
+        if profile:
+            sender_name = profile.display_name or profile.email or sender_name
+            sender_role = "Team Collaborator"
 
     prop_summary = None
     if proposal:
@@ -976,9 +1138,67 @@ def serialize_chat_message(m: ChatMessageModel, proposal: Optional[ProposalModel
     }
 
 
-def _generate_nova_chat_fallback(message: str, requirements: List[RequirementModel]) -> Dict[str, Any]:
+def _generate_nova_chat_fallback(
+    message: str,
+    requirements: List[RequirementModel],
+    project: Optional[ProjectModel] = None,
+) -> Dict[str, Any]:
     """High-quality deterministic fallback response for NOVA."""
     m_lower = message.lower()
+    if project and project.id != "demo-ledgerflow":
+        req_bullets = "\n".join(
+            f"- **{r.title}** (`{r.requirement_key}`): {r.value}" for r in requirements[:5]
+        ) or "- No confirmed requirements yet."
+        feature_name = message.strip().rstrip(".")[:64] or project.name
+        is_proposal_req = any(k in m_lower for k in ["prd", "propos", "spec", "requirement", "feature", "create", "build", "plan"])
+        if not is_proposal_req:
+            return {
+                "message": (
+                    f"### Product Strategy Brief · NOVA ({project.name})\n\n"
+                    f"**Project Context:** {project.description or project.name}\n\n"
+                    f"**Confirmed Requirements:**\n{req_bullets}\n\n"
+                    f"Regarding *\"{feature_name}\"*: I recommend clarifying core user outcomes and acceptance criteria "
+                    f"for **{project.target_users or 'target users'}** before generating an implementation proposal."
+                ),
+                "proposal_intent": False,
+            }
+        return {
+            "message": (
+                f"### Structured PRD Proposal · NOVA ({project.name})\n\n"
+                f"I have structured a product requirements proposal for **{project.name}** addressing: *{feature_name}*.\n\n"
+                f"- **Objective:** Deliver `{feature_name}` aligned with {project.name} goals.\n"
+                f"- **Target Users:** {project.target_users or 'Project users'}\n"
+                f"- **Next Step:** Review and confirm this PRD so PIXEL can produce matching artifacts and prototypes."
+            ),
+            "proposal_intent": True,
+            "proposal_summary": f"PRD: {feature_name}",
+            "affected_requirements": [r.requirement_key for r in requirements[:2]],
+            "target_sections": ["product_brief"],
+            "prd_data": {
+                "title": f"{project.name} — {feature_name}",
+                "executive_summary": {
+                    "what_proposed": f"Deliver {feature_name} for {project.name}.",
+                    "problem_addressed": project.problem_statement or f"Need for {feature_name}.",
+                    "target_outcomes": project.product_goals or "Clear user adoption and measurable reliability.",
+                },
+                "problem_statement": project.problem_statement or f"Addressing {feature_name}.",
+                "target_audience": project.target_users or "Primary product users",
+                "proposed_solution": f"Incremental, human-reviewed rollout of {feature_name} in {project.name}.",
+                "functional_requirements": [
+                    {"id": "FR-1", "title": feature_name, "description": f"Implement core {feature_name} experience.", "priority": "High"},
+                    {"id": "FR-2", "title": "Validation & Auditability", "description": "Persist state changes and require human approval on impactful updates.", "priority": "Medium"},
+                ],
+                "non_functional_requirements": [
+                    {"id": "NFR-1", "category": "Security", "requirement": "Strict team isolation and server-side RBAC."}
+                ],
+                "acceptance_criteria": [
+                    {"id": "AC-1", "req_id": "FR-1", "criterion": f"{feature_name} verified end-to-end by team reviewers.", "measurable": True}
+                ],
+                "constraints_and_assumptions": [f"Scoped strictly to project '{project.name}'."],
+                "dependencies_and_risks": ["Requires team approval prior to artifact publication."],
+                "open_questions": [f"Are there additional constraints or edge cases for {feature_name}?"],
+            },
+        }
 
     # Ambiguity check for acronyms like "SAI"
     if "sai" in m_lower and not any(kw in m_lower for kw in ["smart automated invoicing", "spend anomaly", "stands for", "create proposal", "create prd", "generate prd"]):
@@ -1200,9 +1420,47 @@ I have submitted this PRD proposal for review. **PIXEL is waiting for your confi
         }
 
 
-def _generate_pixel_chat_fallback(message: str, sections: List[ArtifactSectionModel]) -> Dict[str, Any]:
+def _generate_pixel_chat_fallback(
+    message: str,
+    sections: List[ArtifactSectionModel],
+    project: Optional[ProjectModel] = None,
+) -> Dict[str, Any]:
     """High-quality deterministic fallback response for PIXEL."""
     m_lower = message.lower()
+    if project and project.id != "demo-ledgerflow":
+        section_names = ", ".join(s.section_key for s in sections) or "product_brief, hero, dashboard"
+        wants_update = any(k in m_lower for k in ["update", "build", "create", "change", "hero", "dashboard", "headline", "implement", "design"])
+        if wants_update:
+            target_sec = "dashboard" if "dashboard" in m_lower else ("hero" if "hero" in m_lower else "product_brief")
+            return {
+                "message": (
+                    f"### Engineering Blueprint · PIXEL ({project.name})\n\n"
+                    f"I reviewed `{project.name}` sections (`{section_names}`) and prepared a structured change proposal for `{target_sec}`.\n\n"
+                    f"Review and approve the proposal to update the canonical project artifact."
+                ),
+                "proposal_intent": True,
+                "proposal_summary": f"Update {target_sec} for {project.name}: {message[:48]}",
+                "target_sections": [target_sec],
+                "operations": [
+                    {
+                        "op": "update_product_brief" if target_sec == "product_brief" else "set_hero_content",
+                        "section": target_sec,
+                        "fields": (
+                            {"headline": f"{project.name}: {message[:52]}", "subheadline": project.description or message[:120]}
+                            if target_sec != "product_brief"
+                            else {"value_proposition": f"{project.name} — {message[:100]}"}
+                        ),
+                    }
+                ],
+            }
+        return {
+            "message": (
+                f"### Implementation Assessment · PIXEL ({project.name})\n\n"
+                f"Active sections for **{project.name}**: `{section_names}`.\n\n"
+                f"Describe a UI component, headline, metric, or artifact update you want proposed for *{project.name}*."
+            ),
+            "proposal_intent": False,
+        }
 
     if "dashboard" in m_lower or "metric" in m_lower:
         return {

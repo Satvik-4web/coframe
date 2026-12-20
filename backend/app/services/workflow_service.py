@@ -182,7 +182,11 @@ def get_or_sync_workflow_stage(db: Optional[Session] = None, project_id: str = "
         )
         if pending_prd:
             wf.current_stage = "prd_awaiting_confirmation"
-            wf.display_label = "Waiting for Alex to confirm requirements"
+            wf.display_label = (
+                "Waiting for Alex to confirm requirements"
+                if project_id == "demo-ledgerflow"
+                else "Waiting for team decision to confirm requirements"
+            )
             wf.nova_status = f"Submitted PRD #{pending_prd.id[-6:]} for review"
             wf.pixel_status = "Waiting for confirmed requirements"
             wf.active_prd_id = pending_prd.id

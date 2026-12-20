@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { ShieldCheck, AlertTriangle, CheckCircle, Clock, Check, X, Lock } from 'lucide-react';
-import { fetchExpenses, decideExpense } from '../../lib/api';
+import { fetchExpenses, decideExpense, getActiveProjectId } from '../../lib/api';
+import { canPerformStrategicApproval } from '../../lib/permissions';
 import { HumanIdentity } from '../../types';
 
 interface QueueItem {
@@ -43,7 +44,7 @@ export const LedgerFlowApprovalQueue: React.FC<LedgerFlowApprovalQueueProps> = (
 
   const loadLiveExpenses = async () => {
     try {
-      const res = await fetchExpenses('demo-ledgerflow');
+      const res = await fetchExpenses(getActiveProjectId());
       setLiveExpenses(res.expenses || []);
       setLoadError(false);
     } catch {
@@ -69,7 +70,7 @@ export const LedgerFlowApprovalQueue: React.FC<LedgerFlowApprovalQueueProps> = (
     setActionError(null);
     setLoading(true);
     try {
-      await decideExpense('demo-ledgerflow', expenseId, decision, identity || 'alex');
+      await decideExpense(getActiveProjectId(), expenseId, decision, identity || 'alex');
       await loadLiveExpenses();
       onExpensesChanged?.();
     } catch (err: any) {
@@ -144,7 +145,7 @@ export const LedgerFlowApprovalQueue: React.FC<LedgerFlowApprovalQueueProps> = (
               <tbody className="divide-y divide-[#F0F3F7]">
                 {liveExpenses.map((exp) => {
                   const isPending = exp.status === 'pending_approval';
-                  const isRestrictedForMaya = exp.threshold_exceeded && identity !== 'alex';
+                  const isRestrictedForMaya = exp.threshold_exceeded && !canPerformStrategicApproval(identity);
 
                   return (
                     <tr key={exp.id} className="hover:bg-[#F8FAFC]/80 transition">
